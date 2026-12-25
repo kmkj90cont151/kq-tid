@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 
 const cacheEntries = new Map();
 const pendingTasks = [];
-let upstreamCalls = 0;
+const upstreamUrls = [];
 
 globalThis.caches = {
   default: {
@@ -18,10 +18,18 @@ globalThis.caches = {
 };
 
 globalThis.fetch = async (url) => {
-  upstreamCalls += 1;
-  return new Response(JSON.stringify({ stations: [{ stationName: "品川" }] }), {
+  upstreamUrls.push(String(url));
+  return new Response(JSON.stringify([{
+    "odpt:trainNumber": "1001A",
+    "odpt:operator": "odpt.Operator:Keikyu",
+    "odpt:trainTypeTitle": { en: "keikyu-secret", unexpected: "private" },
+    "acl:consumerKey": "keikyu-secret",
+  }]), {
     status: 200,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "Set-Cookie": "must-not-be-forwarded=1",
+    },
   });
 };
 
@@ -34,24 +42,70 @@ const ctx = {
     pendingTasks.push(task);
   },
 };
+const env = {
+  ODPT_TOEI_CONSUMER_KEY: "toei-secret",
+  ODPT_KEIKYU_CONSUMER_KEY: "keikyu-secret",
+  PUBLIC_SITE_ORIGIN: "https://kmkj90cont151.github.io",
+};
+const requestOptions = {
+  headers: { Origin: env.PUBLIC_SITE_ORIGIN },
+};
 
-const target = encodeURIComponent("https://app-kq.net/api/locationTimetable/8201-0-574K");
-const requestUrl = `https://example.workers.dev/?url=${target}`;
-
-const first = await handler.fetch(new Request(requestUrl), {}, ctx);
+const keikyuUrl = "https://example.workers.dev/api/odpt/keikyu/trains";
+const first = await handler.fetch(new Request(keikyuUrl, requestOptions), env, ctx);
 assert.equal(first.status, 200);
 assert.equal(first.headers.get("X-Proxy-Cache"), "MISS");
-assert.equal(first.headers.get("X-Proxy-Target-Type"), "keikyu-timetable");
-assert.match(first.headers.get("X-Service-Day") || "", /^\d{4}-\d{2}-\d{2}$/);
+assert.equal(first.headers.get("Access-Control-Allow-Origin"), env.PUBLIC_SITE_ORIGIN);
+assert.equal(first.headers.get("Set-Cookie"), null);
+assert.equal(first.headers.get("Cache-Control"), "no-store");
+const snapshot = await first.json();
+assert.equal(snapshot.status, "ok");
+assert.ok(Number.isFinite(Date.parse(snapshot.fetchedAt)));
+assert.doesNotMatch(JSON.stringify(snapshot), /keikyu-secret|consumerKey|unexpected/);
+assert.match(upstreamUrls[0], /^https:\/\/api-challenge\.odpt\.org\/api\/v4\/odpt:Train\?/);
+assert.match(upstreamUrls[0], /odpt%3Aoperator=odpt\.Operator%3AKeikyu/);
+assert.match(upstreamUrls[0], /acl%3AconsumerKey=keikyu-secret/);
 await Promise.all(pendingTasks.splice(0));
 
-const second = await handler.fetch(new Request(requestUrl), {}, ctx);
+const second = await handler.fetch(new Request(keikyuUrl, requestOptions), env, ctx);
 assert.equal(second.status, 200);
 assert.equal(second.headers.get("X-Proxy-Cache"), "HIT");
-assert.equal(upstreamCalls, 1);
+assert.equal((await second.json()).fetchedAt, snapshot.fetchedAt);
+assert.equal([...cacheEntries.values()][0].headers.get("Cache-Control"), "public, max-age=60");
+assert.equal(upstreamUrls.length, 1);
 
-const forbiddenTarget = encodeURIComponent("https://example.com/api/train");
-const forbidden = await handler.fetch(new Request(`https://example.workers.dev/?url=${forbiddenTarget}`), {}, ctx);
-assert.equal(forbidden.status, 403);
+const toeiUrl = "https://example.workers.dev/api/odpt/toei/trains";
+const toei = await handler.fetch(new Request(toeiUrl, requestOptions), env, ctx);
+assert.equal(toei.status, 200);
+assert.match(upstreamUrls[1], /^https:\/\/api\.odpt\.org\/api\/v4\/odpt:Train\?/);
+assert.match(upstreamUrls[1], /odpt%3Arailway=odpt\.Railway%3AToei\.Asakusa/);
+assert.match(upstreamUrls[1], /acl%3AconsumerKey=toei-secret/);
 
-console.log("worker cache verification passed");
+const missingSecret = await handler.fetch(new Request(keikyuUrl), {}, ctx);
+assert.equal(missingSecret.status, 503);
+
+const oldKeikyuTarget = encodeURIComponent("https://app-kq.net/api/train");
+const forbidden = await handler.fetch(
+  new Request(`https://example.workers.dev/?url=${oldKeikyuTarget}`),
+  env,
+  ctx,
+);
+assert.equal(forbidden.status, 400);
+assert.equal(upstreamUrls.length, 2);
+
+const disallowedOrigin = await handler.fetch(new Request(keikyuUrl, {
+  headers: { Origin: "https://other.example" },
+}), env, ctx);
+assert.equal(disallowedOrigin.headers.get("Access-Control-Allow-Origin"), null);
+
+await Promise.all(pendingTasks.splice(0));
+cacheEntries.clear();
+globalThis.fetch = async () => new Response("keikyu-secret", { status: 403 });
+const failure = await handler.fetch(new Request(keikyuUrl, requestOptions), env, ctx);
+assert.equal(failure.status, 502);
+const body = await failure.json();
+assert.equal(body.httpStatus, 403);
+assert.doesNotMatch(JSON.stringify(body), /keikyu-secret/);
+assert.equal(pendingTasks.length, 0);
+
+console.log("worker ODPT routing and cache verification passed");

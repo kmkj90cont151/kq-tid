@@ -1,5 +1,5 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-11";
+  const LIVE_APP_VERSION = "github-pages-live-13";
   const ODPT_WORKER_BASE = "https://keikyu-proxy.takuma3017.workers.dev";
   const localKeikyuTimetable = ["127.0.0.1", "localhost"].includes(window.location?.hostname)
     && new URLSearchParams(window.location.search).get("keikyuTimetable") === "1";
@@ -2086,7 +2086,7 @@
     const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(12000) });
     if (response.status === 404) {
       if (localKeikyuTimetable && serviceDay === getJstServiceDay()) {
-        const query = new URLSearchParams({ train: trainNumber, line: lineId, direction });
+        const query = new URLSearchParams({ train: trainNumber, line: lineId, direction, serviceDay });
         return fetchJson(`/api/local/keikyu/timetable?${query}`, { readError: true });
       }
       throw new Error("この列車の保存済み時刻表はまだありません。");

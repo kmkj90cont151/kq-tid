@@ -4,8 +4,10 @@ import argparse
 import functools
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, build_opener, urlopen
@@ -18,7 +20,7 @@ from keikyu_local_core import (
     normalize_timetable_payload,
 )
 
-PUBLIC_KEIKYU_SNAPSHOT = "https://kmkj90cont151.github.io/kq-tid/data/odpt/keikyu.json"
+PUBLIC_KEIKYU_SNAPSHOT = "https://keikyu-proxy.takuma3017.workers.dev/api/odpt/keikyu/trains"
 
 ALLOWED_PROXY_PREFIXES = (
     "https://app-kq.net/api/",
@@ -28,8 +30,9 @@ ALLOWED_PROXY_PREFIXES = (
 
 
 class LocalSiteHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, keikyu_timetable=False, **kwargs):
+    def __init__(self, *args, keikyu_timetable=False, export_keikyu_timetables=False, **kwargs):
         self.keikyu_timetable = keikyu_timetable
+        self.export_keikyu_timetables = export_keikyu_timetables
         super().__init__(*args, **kwargs)
 
     def do_GET(self) -> None:
@@ -51,10 +54,16 @@ class LocalSiteHandler(SimpleHTTPRequestHandler):
     def handle_keikyu_timetable(self, parsed) -> None:
         params = parse_qs(parsed.query)
         train = params.get("train", [""])[0]
-        route = KEIKYU_TIMETABLE_ROUTE_CODES.get(params.get("line", [""])[0])
-        direction = {"1": "0", "2": "1"}.get(params.get("direction", [""])[0])
-        if not route or direction is None or not re.fullmatch(r"[A-Za-z0-9]{1,16}", train):
+        line = params.get("line", [""])[0]
+        direction_code = params.get("direction", [""])[0]
+        route = KEIKYU_TIMETABLE_ROUTE_CODES.get(line)
+        direction = {"1": "0", "2": "1"}.get(direction_code)
+        if not route or direction is None or train == "0" or not re.fullmatch(r"[A-Za-z0-9]{1,16}", train):
             self.send_json({"error": "路線・方向・列車番号を確認してください。"}, 400, cors=False)
+            return
+        service_day = keikyu_service_day()
+        if params.get("serviceDay", [""])[0] != service_day:
+            self.send_json({"error": "現在の運行日以外の時刻表は取得できません。"}, 400, cors=False)
             return
         try:
             payload = read_keikyu_json(f"{KEIKYU_LOCATION_TIMETABLE_ENDPOINT}{route}-{direction}-{train}")
@@ -71,6 +80,27 @@ class LocalSiteHandler(SimpleHTTPRequestHandler):
             self.send_json({"error": "京急の列車別時刻表を読み込めませんでした。"}, 502, cors=False)
             return
         detail["sourceTags"] = ["timetable"]
+        if self.export_keikyu_timetables and keikyu_service_day() == service_day:
+            published = {
+                "serviceDay": service_day,
+                "lineId": line,
+                "direction": direction_code,
+                "trainNumber": train,
+                "originLabel": detail["originLabel"],
+                "destinationLabel": detail["destinationLabel"],
+                "detailRows": [
+                    {field: row[field] for field in ("stationLabel", "arrivalTime", "departureTime", "stopType")}
+                    for row in detail["detailRows"]
+                ],
+            }
+            destination = ROOT / "web" / "data" / "keikyu-timetables" / service_day / line / direction_code / f"{train}.json"
+            try:
+                write_timetable_export(destination, published)
+                self.log_message("Timetable exported: %s", destination.relative_to(ROOT))
+            except OSError:
+                self.log_error("Could not export timetable for %s", train)
+                self.send_json({"error": "時刻表は取得できましたが、公開用JSONの保存に失敗しました。"}, 500, cors=False)
+                return
         self.send_json(detail, cors=False)
 
     def handle_proxy(self, parsed) -> None:
@@ -113,6 +143,26 @@ class LocalSiteHandler(SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+def keikyu_service_day():
+    return (datetime.now(timezone.utc) + timedelta(hours=6)).date().isoformat()
+
+
+def write_timetable_export(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as handle:
+        temp_path = Path(handle.name)
+        try:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        except BaseException:
+            handle.close()
+            temp_path.unlink(missing_ok=True)
+            raise
+    try:
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
 def read_keikyu_json(url):
     with build_opener(NoRedirects()).open(Request(url, headers={"Accept": "application/json"}), timeout=8) as response:
         raw = response.read(2 * 1024 * 1024 + 1)
@@ -131,6 +181,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8000, help="待受ポート")
     parser.add_argument("--skip-build", action="store_true", help="既存の site/ をそのまま配信します。")
     parser.add_argument("--keikyu-timetable", action="store_true", help="京急の列車別時刻表をローカルで後読みします。")
+    parser.add_argument("--export-keikyu-timetables", action="store_true",
+                        help="取得した京急時刻表をweb/dataへ公開用JSONとして保存します。")
     parser.add_argument(
         "--include-keikyu-details",
         action="store_true",
@@ -146,7 +198,9 @@ def main() -> int:
     elif not args.skip_build:
         build_pages(site_dir)
 
-    handler = functools.partial(LocalSiteHandler, directory=str(site_dir), keikyu_timetable=args.keikyu_timetable)
+    handler = functools.partial(LocalSiteHandler, directory=str(site_dir),
+                                keikyu_timetable=args.keikyu_timetable or args.export_keikyu_timetables,
+                                export_keikyu_timetables=args.export_keikyu_timetables)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)
     print(f"ローカル配信中: {site_dir} -> http://127.0.0.1:{args.port}")
     try:

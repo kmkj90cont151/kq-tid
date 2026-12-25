@@ -11,7 +11,6 @@ from urllib.request import urlopen
 
 from keikyu_local_core import (
     APP_VERSION,
-    build_keikyu_snapshot,
     first_non_empty,
     iso_now,
     string_or_empty,
@@ -23,10 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = ROOT / "source"
 
 ELESITE_API_BASE = "https://www.elesite-next.com/fastapi"
-DEFAULT_ODPT_CONSUMER_KEY = (
-    "qkpjriztbhvaxwjzum1oluug1hnfvwfq3ztxnsb56xtbt6qve7zdwv8bb73ajavy"
-)
-
 TOEI_TRAIN_ENDPOINT = "https://api.odpt.org/api/v4/odpt:Train"
 TOEI_TIMETABLE_ENDPOINTS = {
     "sengakuji": "https://api-public.odpt.org/api/v4/odpt:StationTimetable?odpt:station=odpt.Station:Toei.Asakusa.Sengakuji",
@@ -53,15 +48,14 @@ NETWORK_META = {
     "keikyu": {
         "id": "keikyu",
         "label": "京急線",
-        "description": "京急の在線情報と列車別時刻表を静的に配信します。",
+        "description": "Challenge 2026 ODPTの京急列車ロケーション情報を実行時に取得します。",
         "accentColor": "#d72731",
         "sourceUrls": [
-            {"label": "京急API", "url": "https://app-kq.net/api/train"},
-            {"label": "京急在線ページ", "url": "https://app-kq.net/web/jp/html/zaisen.html"},
             {
-                "label": "京急列車別時刻表",
-                "url": "https://app-kq.net/api/locationTimetable/8201-1-1403A",
+                "label": "ODPT京急データセット",
+                "url": "https://ckan.odpt.org/dataset/keikyu__r_train_location",
             },
+            {"label": "京急在線ページ", "url": "https://app-kq.net/web/jp/html/zaisen.html"},
         ],
     },
     "toei": {
@@ -1234,7 +1228,11 @@ def build_toei_timetable_lookup(fixtures_dir: Path | None = None) -> dict[str, l
 
 
 def build_toei_snapshot(fixtures_dir: Path | None = None) -> dict[str, Any]:
-    consumer_key = os.environ.get("ODPT_CONSUMER_KEY", DEFAULT_ODPT_CONSUMER_KEY)
+    consumer_key = os.environ.get("ODPT_TOEI_CONSUMER_KEY", "").strip()
+    if not consumer_key:
+        raise RuntimeError(
+            "ODPT_TOEI_CONSUMER_KEY is not configured; live browser data uses the Worker route"
+        )
     payload, _ = load_json_with_fallback(
         build_url(
             TOEI_TRAIN_ENDPOINT,
@@ -1364,8 +1362,31 @@ def build_matsudo_snapshot(fixtures_dir: Path | None = None) -> dict[str, Any]:
     }
 
 
+def build_keikyu_runtime_shell(fixtures_dir: Path | None = None) -> dict[str, Any]:
+    """Keep build-time output network-free; the browser loads Keikyu through the Worker."""
+    del fixtures_dir
+    return {
+        "id": "keikyu",
+        "label": NETWORK_META["keikyu"]["label"],
+        "description": NETWORK_META["keikyu"]["description"],
+        "accentColor": NETWORK_META["keikyu"]["accentColor"],
+        "status": "ok",
+        "updatedAt": "",
+        "trains": [],
+        "warnings": [
+            "京急在線は公開ページの実行時にCloudflare Worker経由でODPTから取得します。"
+        ],
+        "error": "",
+        "sourceUrls": NETWORK_META["keikyu"]["sourceUrls"],
+        "meta": {
+            "source": "ODPT Challenge 2026",
+            "buildTimeFetch": False,
+        },
+    }
+
+
 NETWORK_BUILDERS = {
-    "keikyu": lambda fixtures_dir=None: build_keikyu_snapshot(),
+    "keikyu": build_keikyu_runtime_shell,
     "toei": build_toei_snapshot,
     "keisei": build_keisei_snapshot,
     "matsudo": build_matsudo_snapshot,
