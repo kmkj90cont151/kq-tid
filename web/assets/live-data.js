@@ -1,5 +1,6 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-9";
+  const LIVE_APP_VERSION = "github-pages-live-11";
+  const ODPT_WORKER_BASE = "https://keikyu-proxy.takuma3017.workers.dev";
   const localKeikyuTimetable = ["127.0.0.1", "localhost"].includes(window.location?.hostname)
     && new URLSearchParams(window.location.search).get("keikyuTimetable") === "1";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
@@ -955,7 +956,7 @@
     return Object.assign({}, KEIKYU_TRAIN_KIND_META.unknown, { label: serviceTypeLabel || "不明" });
   }
 
-  function normalizeKeikyuOdptTrain(record) {
+  function normalizeKeikyuOdptTrain(record, fetchedAt) {
     const { lineId, lineConfig } = resolveKeikyuOdptLine(record["odpt:railway"]);
     const trainNumber = stringOrEmpty(record["odpt:trainNumber"]);
     const destinationLabel = firstNonEmpty([
@@ -971,7 +972,9 @@
     const serviceTypeLabel = labelKeikyuOdptTrainType(record);
     const serviceMeta = pickKeikyuServiceMeta(serviceTypeLabel);
     const carComposition = toNumber(record["odpt:carComposition"], 0);
-    const detailAvailable = localKeikyuTimetable && /^[A-Za-z0-9]{1,16}$/.test(trainNumber)
+    const snapshotDate = new Date(record["dc:date"] || fetchedAt);
+    const serviceDay = Number.isFinite(snapshotDate.getTime()) ? getJstServiceDay(snapshotDate) : "";
+    const detailAvailable = Boolean(serviceDay) && /^[A-Za-z0-9]{1,16}$/.test(trainNumber)
       && trainNumber !== "0" && ["1", "2"].includes(direction.directionCode)
       && Boolean(KEIKYU_ODPT_LINE_IDS[tokenTail(record["odpt:railway"])]);
 
@@ -1005,15 +1008,18 @@
       researchCandidate: positionInfo.confidence !== "high" || !destinationLabel,
       note: "ODPT Challenge 2026",
       detailAvailable,
-      detailKey: detailAvailable ? `keikyu:${getJstServiceDay()}:${lineId}:${direction.directionCode}:${trainNumber}` : "",
-      detailRequest: detailAvailable ? { trainNumber, lineId, direction: direction.directionCode } : null,
+      detailKey: detailAvailable ? `keikyu:${serviceDay}:${lineId}:${direction.directionCode}:${trainNumber}` : "",
+      detailRequest: detailAvailable ? { trainNumber, lineId, direction: direction.directionCode, serviceDay } : null,
       detailRows: [],
-      detailSummary: detailAvailable ? "京急列車別時刻表（ローカル）" : "",
+      detailSummary: detailAvailable ? "京急列車別時刻表" : "",
     };
   }
 
   async function fetchOdptSnapshot(networkId) {
-    let snapshot = await fetchJson(`./data/odpt/${networkId}.json`).catch((error) => {
+    const isLocal = ["127.0.0.1", "localhost"].includes(window.location?.hostname);
+    const endpoint = isLocal ? `./data/odpt/${networkId}.json`
+      : `${ODPT_WORKER_BASE}/api/odpt/${networkId}/trains`;
+    let snapshot = await fetchJson(endpoint, { readError: true }).catch((error) => {
       if (networkId === "keikyu" && localKeikyuTimetable) return null;
       throw error;
     });
@@ -1021,7 +1027,7 @@
       snapshot = await fetchJson("/api/local/keikyu/snapshot", { readError: true });
     }
     if (snapshot?.status === "not_configured") {
-      throw new Error("ODPTキーを GitHub Actions Secrets に設定してください。");
+      throw new Error("ローカルのODPTキーが設定されていません。");
     }
     if (snapshot?.status !== "ok" || !Array.isArray(snapshot.trains) || !Number.isFinite(Date.parse(snapshot.fetchedAt))) {
       const status = Number(snapshot?.httpStatus);
@@ -1035,7 +1041,7 @@
       const { trains: payload, fetchedAt } = await fetchOdptSnapshot("keikyu");
       const trains = payload
         .filter((row) => row && typeof row === "object")
-        .map(normalizeKeikyuOdptTrain);
+        .map((row) => normalizeKeikyuOdptTrain(row, fetchedAt));
       return {
         id: "keikyu",
         label: NETWORK_META.keikyu.label,
@@ -1051,13 +1057,13 @@
         warnings: [
           "京急データは公共交通オープンデータチャレンジ2026の限定ライセンスに基づきます。",
           "ODPTの提供範囲上、品川 - 泉岳寺間は対象外です。",
-          "公開版ではapp-kqの列車別時刻表APIを使用していません。",
+          "列車別時刻表は保存済みデータがある列車で表示します。",
         ],
         error: "",
         sourceUrls: NETWORK_META.keikyu.sourceUrls,
         meta: {
           source: "ODPT Challenge 2026",
-          detailMode: "ODPT列車ロケーション情報のみ",
+          detailMode: "保存済み列車別時刻表",
         },
         loaded: true,
       };
@@ -2047,11 +2053,11 @@
       appVersion: LIVE_APP_VERSION,
       buildTimestamp: isoNow(),
       publishTarget: "github-pages",
-      refreshPolicy: "京成・松戸線は15秒、京急・都営はActionsで約5分ごとに取得",
+      refreshPolicy: "京成・松戸線は15秒、京急・都営は約1分ごとに取得",
       networks: NETWORK_IDS.map((networkId) => buildNetworkShell(networkId)),
       summary: buildManifestSummary(NETWORK_IDS.length),
       notes: [
-        "京急と都営浅草線はGitHub Actionsが取得したJSONを表示します。",
+        "京急と都営浅草線はODPT専用Workerから取得します。",
         "京成線と松戸線は京成公式JSONを直接取得します。",
         "えるサイト連携は停止し、リンクのみを残しています。",
       ],
@@ -2074,10 +2080,30 @@
     throw new Error(`未知の路線IDです: ${networkId}`);
   }
 
+  async function getKeikyuSavedTimetable(request) {
+    const { serviceDay, lineId, direction, trainNumber } = request;
+    const path = `./data/keikyu-timetables/${serviceDay}/${lineId}/${direction}/${trainNumber}.json`;
+    const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(12000) });
+    if (response.status === 404) {
+      if (localKeikyuTimetable && serviceDay === getJstServiceDay()) {
+        const query = new URLSearchParams({ train: trainNumber, line: lineId, direction });
+        return fetchJson(`/api/local/keikyu/timetable?${query}`, { readError: true });
+      }
+      throw new Error("この列車の保存済み時刻表はまだありません。");
+    }
+    if (!response.ok) throw new Error(`時刻表を取得できませんでした（HTTP ${response.status}）。`);
+    const detail = await response.json();
+    if (detail?.serviceDay !== serviceDay || detail.lineId !== lineId
+      || detail.direction !== direction || detail.trainNumber !== trainNumber
+      || !Array.isArray(detail.detailRows) || !detail.detailRows.length) {
+      throw new Error("保存済み時刻表の列車情報が一致しません。");
+    }
+    return { ...detail, detailSummary: "京急列車別時刻表", sourceTags: ["timetable"] };
+  }
+
   async function getTrainDetail(networkId, request) {
-    if (networkId === "keikyu" && localKeikyuTimetable) {
-      const query = new URLSearchParams({ train: request.trainNumber, line: request.lineId, direction: request.direction });
-      return fetchJson(`/api/local/keikyu/timetable?${query}`, { readError: true });
+    if (networkId === "keikyu") {
+      return getKeikyuSavedTimetable(request);
     }
     if (networkId === "keisei") {
       return buildKeiseiTrainDetail(request);

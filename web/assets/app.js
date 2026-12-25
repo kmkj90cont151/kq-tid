@@ -109,7 +109,7 @@ function setupControls() {
 }
 
 function syncHeader() {
-  document.getElementById("refreshMeta").textContent = "京成・松戸線 15秒更新 / 京急・都営 約5分ごとに取得";
+  document.getElementById("refreshMeta").textContent = "京成・松戸線 約15秒 / 京急・都営 約1分";
 }
 
 async function requestManifest() {
@@ -574,7 +574,7 @@ function renderTrainCard(train) {
   const originDestinationLabel = [train.originLabel, train.destinationLabel].filter(Boolean).join(" → ");
   const secondaryLabel = originDestinationLabel || (
     train.networkId === "keikyu" && train.detailAvailable
-      ? "時刻表情報を順次取得中"
+      ? "行先は列車別時刻表を開いて確認"
       : "始発・行先情報なし"
   );
   const livePlatform = normalizePlatformValue(train.platform);
