@@ -6,8 +6,6 @@ on:
       - main
       - master
   workflow_dispatch:
-  schedule:
-    - cron: '3-58/5 * * * *'
 
 permissions:
   contents: read
@@ -25,19 +23,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      - name: Build site and collect ODPT snapshots
-        env:
-          ODPT_KEIKYU_CONSUMER_KEY: ${{ secrets.ODPT_KEIKYU_CONSUMER_KEY }}
-          ODPT_TOEI_CONSUMER_KEY: ${{ secrets.ODPT_TOEI_CONSUMER_KEY }}
-        run: python scripts/collect_odpt.py --output pages-output
+      - name: Prepare static site
+        run: |
+          cp -a web pages-output
+          touch pages-output/.nojekyll
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
