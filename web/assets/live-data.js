@@ -1,5 +1,5 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-7";
+  const LIVE_APP_VERSION = "github-pages-live-8";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
 
   const ODPT_KEIKYU_CATALOG_URL = "https://ckan.odpt.org/dataset/keikyu__r_train_location";
@@ -278,6 +278,23 @@
   };
 
   const ODPT_LABELS = {
+    Kitashinagawa: "北品川", Shimbamba: "新馬場", AomonoYokocho: "青物横丁", Samezu: "鮫洲",
+    Tachiaigawa: "立会川", Omorikaigan: "大森海岸", Heiwajima: "平和島", Omorimachi: "大森町",
+    Umeyashiki: "梅屋敷", KeikyuKamata: "京急蒲田", Zoshiki: "雑色", Rokugodote: "六郷土手",
+    HatchoNawate: "八丁畷", TsurumiIchiba: "鶴見市場", KeikyuTsurumi: "京急鶴見",
+    Kagetsusojiji: "花月総持寺", Namamugi: "生麦", KeikyuShinkoyasu: "京急新子安", Koyasu: "子安",
+    KanagawaShimmachi: "神奈川新町", KeikyuHigashikanagawa: "京急東神奈川", Kanagawa: "神奈川",
+    Yokohama: "横浜", Tobe: "戸部", Hinodecho: "日ノ出町", Koganecho: "黄金町",
+    Minamiota: "南太田", Idogaya: "井土ヶ谷", Gumyoji: "弘明寺", Kamiooka: "上大岡",
+    Byobugaura: "屏風浦", Sugita: "杉田", KeikyuTomioka: "京急富岡", Nokendai: "能見台",
+    KanazawaHakkei: "金沢八景", Oppama: "追浜", KeikyuTaura: "京急田浦", Anjinzuka: "安針塚",
+    Hemi: "逸見", Shioiri: "汐入", YokosukaChuo: "横須賀中央", Kenritsudaigaku: "県立大学",
+    Horinouchi: "堀ノ内", KeikyuOtsu: "京急大津", Maborikaigan: "馬堀海岸",
+    Kojiya: "糀谷", Otorii: "大鳥居", AnamoriInari: "穴守稲荷", Tenkubashi: "天空橋",
+    Minatocho: "港町", Suzukicho: "鈴木町", Kawasakidaishi: "川崎大師", Higashimonzen: "東門前",
+    Daishibashi: "大師橋", Kojimashinden: "小島新田", Mutsuura: "六浦", Jimmuji: "神武寺",
+    ZushiHayama: "逗子・葉山", Shinotsu: "新大津", Kitakurihama: "北久里浜",
+    YrpNobi: "YRP野比", KeikyuNagasawa: "京急長沢", Tsukuihama: "津久井浜",
     NishiMagome: "西馬込", Magome: "馬込", Nakanobu: "中延", Togoshi: "戸越", Gotanda: "五反田", Takanawadai: "高輪台",
     Sengakuji: "泉岳寺", Mita: "三田", Daimon: "大門", Shimbashi: "新橋", HigashiGinza: "東銀座", Takaracho: "宝町",
     Nihombashi: "日本橋", Ningyocho: "人形町", HigashiNihombashi: "東日本橋", Asakusabashi: "浅草橋", Kuramae: "蔵前",
@@ -288,6 +305,7 @@
     Shinagawa: "品川", KanazawaBunko: "金沢文庫", KeikyuKawasaki: "京急川崎", Uraga: "浦賀", KeikyuKurihama: "京急久里浜",
     KeiseiNakayama: "京成中山", KeiseiYawata: "京成八幡",
   };
+  const ODPT_LABELS_BY_KEY = new Map(Object.entries(ODPT_LABELS).map(([key, label]) => [key.toLowerCase(), label]));
 
   const KEISEI_DIRECTION_LABELS = { "0": "上り", "1": "下り" };
   const MATSUDO_DIRECTION_LABELS = { "0": "上り", "1": "下り" };
@@ -346,11 +364,11 @@
   }
 
   function tokenTail(value) {
-    const text = stringOrEmpty(value);
+    const text = stringOrEmpty(value).trim();
     if (!text) {
       return "";
     }
-    const parts = text.split(".");
+    const parts = text.split(/[.:]/);
     return parts[parts.length - 1];
   }
 
@@ -788,7 +806,7 @@
     if (!tail) {
       return "";
     }
-    return ODPT_LABELS[tail] || tail.replace(/([a-z])([A-Z])/g, "$1 $2");
+    return ODPT_LABELS_BY_KEY.get(tail.toLowerCase()) || tail.replace(/([a-z])([A-Z])/g, "$1 $2");
   }
 
   function labelOdptList(value) {
@@ -807,7 +825,9 @@
   }
 
   function labelOdptRecordValue(record, fieldName) {
+    const stationId = ensureArray(record[fieldName])[0];
     return firstNonEmpty([
+      ODPT_LABELS_BY_KEY.get(tokenTail(stationId).toLowerCase()),
       labelOdptTitle(record[`${fieldName}Title`]),
       labelOdptList(record[fieldName]),
     ]);
@@ -1045,12 +1065,15 @@
   function resolveToeiPosition(fromStation, toStation) {
     const fromLabel = labelOdptToken(fromStation);
     const toLabel = labelOdptToken(toStation);
-    if (fromLabel && toLabel) {
+    if (fromLabel && toLabel && fromLabel !== toLabel) {
+      const fromOrder = TOEI_STATION_ORDER.indexOf(fromLabel);
+      const toOrder = TOEI_STATION_ORDER.indexOf(toLabel);
+      const known = fromOrder >= 0 && toOrder >= 0;
       return {
-        locationLabel: fromLabel,
-        locationType: "station",
-        positionOrder: TOEI_STATION_ORDER.indexOf(fromLabel) >= 0 ? TOEI_STATION_ORDER.indexOf(fromLabel) : 999999,
-        confidence: "high",
+        locationLabel: `${fromLabel} - ${toLabel}間`,
+        locationType: "section",
+        positionOrder: known ? (fromOrder + toOrder) / 2 : 999999,
+        confidence: known ? "high" : "medium",
       };
     }
     if (fromLabel || toLabel) {
