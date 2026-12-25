@@ -1,7 +1,6 @@
-const REFRESH_INTERVAL_MS = Number(window.APP_CONFIG?.refreshIntervalMs) || 15000;
-const KEIKYU_TIMETABLE_CONCURRENCY = Math.max(1, Math.min(5, Number(window.APP_CONFIG?.keikyuTimetableConcurrency) || 3));
-const DETAIL_RETRY_DELAY_MS = 5 * 60 * 1000;
-let scheduledRenderTimer = null;
+const REFRESH_INTERVAL_MS = 15000;
+const ODPT_CHECK_INTERVAL_MS = 60000;
+const ODPT_STALE_AFTER_MS = 15 * 60 * 1000;
 
 const SOURCE_TAG_LABELS = {
   live: "",
@@ -15,13 +14,13 @@ const appState = {
   networksById: {},
   detailCache: {},
   detailRequests: {},
-  openDetailKeys: {},
+  timetableTrain: null,
   loadingNetworks: {},
+  lastRequestAt: {},
   loadingDetails: {},
-  backgroundDetailWarming: {},
-  detailRetryAfter: {},
   error: "",
   activeNetworkId: "keikyu",
+  boardLineByNetwork: {},
   filters: {
     query: "",
     inferredOnly: false,
@@ -37,6 +36,46 @@ document.addEventListener("DOMContentLoaded", async () => {
 });
 
 function setupControls() {
+  const dialog = document.getElementById("timetableDialog");
+  dialog.addEventListener("close", () => {
+    const train = appState.timetableTrain;
+    appState.timetableTrain = null;
+    Array.from(document.querySelectorAll(".train-timetable-button"))
+      .find((button) => button.dataset.detailKey === train?.detailKey)?.focus();
+  });
+  document.getElementById("listings").addEventListener("click", async (event) => {
+    const button = event.target.closest(".train-timetable-button");
+    if (!button) return;
+    const { networkId, detailKey } = button.dataset;
+    const train = findTrainByDetailKey(networkId, detailKey);
+    if (!train) return;
+    appState.timetableTrain = train;
+    renderTimetableDialog();
+    dialog.showModal();
+    if (train.detailAvailable && !train.detailRows?.length) {
+      await requestTrainDetail(networkId, detailKey);
+    }
+  });
+  document.getElementById("keiseiLines").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-line-id]");
+    if (!button) return;
+    if (button.dataset.lineId === "7") {
+      document.querySelector('#tabBar [data-network-id="matsudo"]')?.click();
+      return;
+    }
+    appState.boardLineByNetwork.keisei = button.dataset.lineId;
+    if (appState.activeNetworkId === "matsudo") {
+      document.querySelector('#tabBar [data-network-id="keisei"]')?.click();
+      return;
+    }
+    render();
+    document.querySelector('#keiseiLines [aria-pressed="true"]')?.focus();
+  });
+  document.getElementById("viewMode").addEventListener("change", render);
+  document.getElementById("boardLine").addEventListener("change", (event) => {
+    appState.boardLineByNetwork[appState.activeNetworkId] = event.target.value;
+    render();
+  });
   document.getElementById("refreshButton").addEventListener("click", async () => {
     if (appState.manifest) {
       await requestNetworkSnapshot(appState.activeNetworkId);
@@ -62,7 +101,7 @@ function setupControls() {
 }
 
 function syncHeader() {
-  document.getElementById("refreshMeta").textContent = `更新間隔: ${Math.round(REFRESH_INTERVAL_MS / 1000)}秒`;
+  document.getElementById("refreshMeta").textContent = "京成・松戸線 15秒更新 / 京急・都営 約5分ごとに取得";
 }
 
 async function requestManifest() {
@@ -90,7 +129,13 @@ async function refreshActiveNetwork() {
   if (!appState.manifest || !appState.activeNetworkId) {
     return;
   }
-  await requestNetworkSnapshot(appState.activeNetworkId);
+  const id = appState.activeNetworkId;
+  if (isOdptSnapshot(id) && Date.now() - (appState.lastRequestAt[id] || 0) < ODPT_CHECK_INTERVAL_MS) return;
+  await requestNetworkSnapshot(id);
+}
+
+function isOdptSnapshot(id) {
+  return id === "keikyu" || id === "toei";
 }
 
 async function requestNetworkSnapshot(networkId) {
@@ -99,6 +144,7 @@ async function requestNetworkSnapshot(networkId) {
   }
 
   appState.loadingNetworks[networkId] = true;
+  appState.lastRequestAt[networkId] = Date.now();
   renderStatus();
   renderInfoPanel();
   renderListings();
@@ -106,34 +152,31 @@ async function requestNetworkSnapshot(networkId) {
   try {
     const network = await window.LiveTrainData.getNetworkSnapshot(networkId);
     appState.networksById[networkId] = hydrateNetworkSnapshot(network);
-    appState.error = "";
   } catch (error) {
+    const previous = appState.networksById[networkId];
     const meta = getNetworkMeta(networkId);
     appState.networksById[networkId] = hydrateNetworkSnapshot({
+      ...previous,
       id: networkId,
       label: meta?.label || networkId,
       description: meta?.description || "",
       accentColor: meta?.accentColor || "#333333",
       status: "error",
-      updatedAt: "",
-      trains: [],
-      warnings: ["データ取得に失敗しました。設定やAPI到達性を確認してください。"],
+      updatedAt: previous?.updatedAt || "",
+      trains: previous?.trains || [],
+      warnings: [previous?.fetchedAt ? "再取得に失敗したため、前回取得したデータを表示しています。" : "データ取得に失敗しました。"],
       error: error?.message || String(error),
       sourceUrls: Array.isArray(meta?.sourceUrls) ? meta.sourceUrls : [],
       meta: {},
       loaded: true,
     });
-    appState.error = error?.message || String(error);
   } finally {
     delete appState.loadingNetworks[networkId];
     render();
-    if (networkId === "keikyu" && appState.networksById[networkId]?.status === "ok") {
-      void warmKeikyuTrainDetails(networkId);
-    }
   }
 }
 
-async function requestTrainDetail(networkId, detailKey, options = {}) {
+async function requestTrainDetail(networkId, detailKey) {
   if (!networkId || !detailKey || appState.loadingDetails[detailKey]) {
     return;
   }
@@ -144,15 +187,12 @@ async function requestTrainDetail(networkId, detailKey, options = {}) {
   }
 
   appState.loadingDetails[detailKey] = true;
-  if (!options.background) {
-    renderListings();
-  }
+  renderTimetableDialog();
 
   try {
     const detail = await window.LiveTrainData.getTrainDetail(networkId, request);
     const normalized = Object.assign({}, detail, { detailLoaded: true, error: "" });
     appState.detailCache[detailKey] = normalized;
-    delete appState.detailRetryAfter[detailKey];
     mergeDetailIntoNetworks(detailKey, normalized);
   } catch (error) {
     const normalized = {
@@ -162,72 +202,11 @@ async function requestTrainDetail(networkId, detailKey, options = {}) {
       error: error?.message || String(error),
     };
     appState.detailCache[detailKey] = normalized;
-    appState.detailRetryAfter[detailKey] = Date.now() + DETAIL_RETRY_DELAY_MS;
     mergeDetailIntoNetworks(detailKey, normalized);
   } finally {
     delete appState.loadingDetails[detailKey];
-    if (options.background) {
-      scheduleRender();
-    } else {
-      render();
-    }
-  }
-}
-
-async function warmKeikyuTrainDetails(networkId) {
-  if (appState.backgroundDetailWarming[networkId]) {
-    return;
-  }
-
-  const network = appState.networksById[networkId];
-  if (!network || !Array.isArray(network.trains)) {
-    return;
-  }
-
-  const now = Date.now();
-  const detailKeys = Array.from(new Set(network.trains
-    .filter((train) => train.detailAvailable && train.detailKey && appState.detailRequests[train.detailKey])
-    .map((train) => train.detailKey)))
-    .filter((detailKey) => {
-      const cached = appState.detailCache[detailKey];
-      if (!cached) {
-        return true;
-      }
-      return Boolean(cached.error) && Number(appState.detailRetryAfter[detailKey] || 0) <= now;
-    });
-
-  if (detailKeys.length === 0) {
-    return;
-  }
-
-  appState.backgroundDetailWarming[networkId] = true;
-  let cursor = 0;
-
-  const worker = async () => {
-    while (cursor < detailKeys.length) {
-      const detailKey = detailKeys[cursor];
-      cursor += 1;
-      await requestTrainDetail(networkId, detailKey, { background: true });
-    }
-  };
-
-  try {
-    const workerCount = Math.min(KEIKYU_TIMETABLE_CONCURRENCY, detailKeys.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-  } finally {
-    delete appState.backgroundDetailWarming[networkId];
-    scheduleRender();
-  }
-}
-
-function scheduleRender() {
-  if (scheduledRenderTimer !== null) {
-    return;
-  }
-  scheduledRenderTimer = window.setTimeout(() => {
-    scheduledRenderTimer = null;
     render();
-  }, 100);
+  }
 }
 
 function hydrateNetworkSnapshot(network) {
@@ -312,7 +291,7 @@ function render() {
   renderStatus();
   renderInfoPanel();
   renderListings();
-  attachDetailListeners();
+  renderTimetableDialog();
 }
 
 function renderTabs() {
@@ -349,9 +328,11 @@ function renderStatus() {
   const container = document.getElementById("statusBar");
   const active = findNetwork(appState.activeNetworkId);
   const activeLoaded = appState.networksById[appState.activeNetworkId] || null;
-  const trains = activeLoaded ? getFilteredTrains(activeLoaded) : [];
+  const trains = activeLoaded ? getVisibleRouteTrains(activeLoaded) : [];
   const summary = buildLoadedSummary();
   const isLoading = Boolean(appState.loadingNetworks[appState.activeNetworkId]);
+  const isStale = isOdptSnapshot(appState.activeNetworkId) && activeLoaded?.fetchedAt
+    && Date.now() - Date.parse(activeLoaded.fetchedAt) > ODPT_STALE_AFTER_MS;
 
   const cards = [
     statusCard(
@@ -371,8 +352,8 @@ function renderStatus() {
     ),
     statusCard(
       "更新状態",
-      isLoading ? "更新中" : (activeLoaded ? "読込済み" : "未取得"),
-      activeLoaded ? `最新 ${formatTimestamp(activeLoaded.updatedAt)}` : "タブ選択時に取得"
+      isLoading ? "更新中" : activeLoaded?.error ? "取得失敗" : isStale ? "更新遅延" : activeLoaded ? "読込済み" : "未取得",
+      activeLoaded?.fetchedAt ? `最終取得 ${formatTimestamp(activeLoaded.fetchedAt)}` : "最終取得なし"
     ),
     statusCard(
       "読込状況",
@@ -382,12 +363,13 @@ function renderStatus() {
     ),
   ];
 
-  if (appState.error) {
+  const error = activeLoaded?.error || appState.error;
+  if (error) {
     cards.push(`
       <article class="status-card status-card--wide status-card--error">
         <div class="status-card__label">エラー</div>
         <div class="status-card__value">取得失敗</div>
-        <div class="status-card__hint">${escapeHtml(appState.error)}</div>
+        <div class="status-card__hint">${escapeHtml(error)}</div>
       </article>
     `);
   }
@@ -445,6 +427,8 @@ function renderListings() {
   const container = document.getElementById("listings");
   const active = appState.networksById[appState.activeNetworkId] || null;
   const isLoading = Boolean(appState.loadingNetworks[appState.activeNetworkId]);
+  renderKeiseiLines(active);
+  const boardLine = syncRouteBoardSelector(active);
 
   if (!appState.manifest && !appState.error) {
     container.innerHTML = `<div class="empty-state">路線一覧を読み込んでいます。</div>`;
@@ -456,7 +440,11 @@ function renderListings() {
     return;
   }
 
-  const trains = getFilteredTrains(active);
+  const trains = getVisibleRouteTrains(active);
+  if (boardLine) {
+    container.innerHTML = renderRouteBoard(active, boardLine, trains);
+    return;
+  }
   if (trains.length === 0) {
     container.innerHTML = `<div class="empty-state">現在の条件に一致する列車はありません。</div>`;
     return;
@@ -468,6 +456,32 @@ function renderListings() {
     .map((group) => renderLinePanel(active, group.items[0].lineLabel, group.items));
 
   container.innerHTML = panels.join("");
+}
+
+function getVisibleRouteTrains(network) {
+  const trains = getFilteredTrains(network);
+  if (network.id !== "keisei") return trains;
+  const isBoard = document.getElementById("viewMode").value === "board";
+  const selected = appState.boardLineByNetwork.keisei || (isBoard ? network.boardLines?.[0]?.id : "");
+  if (!selected || selected === "all") return trains;
+  return trains.filter((train) => train.lineId === selected);
+}
+
+function renderKeiseiLines(network) {
+  const nav = document.getElementById("keiseiLines");
+  nav.hidden = !["keisei", "matsudo"].includes(appState.activeNetworkId);
+  if (nav.hidden) return;
+  const lines = appState.networksById.keisei?.boardLines || network?.keiseiLines || [];
+  const isBoard = document.getElementById("viewMode").value === "board";
+  const selected = appState.activeNetworkId === "matsudo" ? "7"
+    : appState.boardLineByNetwork.keisei || (isBoard ? lines[0]?.id : "all");
+  const entries = [...(!isBoard ? [{ id: "all", label: "京成全線" }] : []), ...lines, { id: "7", label: "松戸線" }];
+  const html = entries.map(({ id, label }) => `<button type="button" data-line-id="${escapeHtml(id)}"
+    aria-pressed="${id === selected || (isBoard && selected === "all" && id === lines[0]?.id)}">${escapeHtml(label)}</button>`).join("");
+  if (nav.dataset.markup !== html) {
+    nav.innerHTML = html;
+    nav.dataset.markup = html;
+  }
 }
 
 function renderLinePanel(network, lineLabel, trains) {
@@ -547,23 +561,42 @@ function renderTrainCard(train) {
     appState.filters.showRaw ? chip(`方向:${directionCode || "-"}`, "raw") : "",
   ].filter(Boolean).join("");
 
-  const detailRows = Array.isArray(train.detailRows) ? train.detailRows : [];
-  const detailKey = train.detailKey || "";
-  const detailLoading = Boolean(appState.loadingDetails[detailKey]);
-  const detailError = train.detailError || "";
-  const detailOpen = Boolean(appState.openDetailKeys[detailKey]);
   const badgeStyle = train.serviceColor
     ? ` style="background:${escapeHtml(train.serviceColor)};color:${escapeHtml(train.serviceTextColor || "#ffffff")}"`
     : "";
 
-  let detailBlock = "";
-  if (detailRows.length > 0 || train.detailAvailable) {
-    const summaryLabel = train.detailSummary || "列車別時刻表";
-    const summaryCount = detailRows.length > 0 ? ` (${detailRows.length} 駅)` : "";
-    let detailBody = "";
+  return `
+    <article class="train-card ${train.researchCandidate ? "is-research" : ""}">
+      <div class="train-card__top">
+        <div class="train-card__identity">
+          <span class="train-no">${escapeHtml(train.trainNumber || "(列番なし)")}</span>
+          <span class="service-badge"${badgeStyle}>${escapeHtml(train.serviceTypeLabel || "不明")}</span>
+        </div>
+        <div class="train-card__direction">${escapeHtml(displayDirectionLabel)}</div>
+      </div>
+      <div class="train-card__location">${escapeHtml(train.locationLabel || "")}</div>
+      <div class="train-card__secondary">${escapeHtml(secondaryLabel)}</div>
+      <div class="train-card__meta">${chips}</div>
+      ${train.note ? `<div class="train-card__note">${escapeHtml(train.note)}</div>` : ""}
+      ${train.detailKey && (train.detailAvailable || train.detailRows?.length) ? `
+        <button type="button" class="train-timetable-button" aria-haspopup="dialog"
+          data-network-id="${escapeHtml(train.networkId)}" data-detail-key="${escapeHtml(train.detailKey)}">
+          ${escapeHtml(train.detailSummary || "列車別時刻表")}
+        </button>` : ""}
+    </article>
+  `;
+}
 
-    if (detailRows.length > 0) {
-      detailBody = `
+function renderTimetableDialog() {
+  const original = appState.timetableTrain;
+  if (!original) return;
+  const cached = appState.detailCache[original.detailKey];
+  const train = cached ? mergeTrainDetail(original, cached) : original;
+  document.getElementById("timetableTitle").textContent = [train.serviceTypeLabel, train.destinationLabel, train.trainNumber].filter(Boolean).join(" / ");
+  const body = document.getElementById("timetableBody");
+  const detailRows = train.detailRows || [];
+  if (detailRows.length) {
+    const markup = `
         <div class="timetable-list">
           <div class="timetable-row timetable-row--header">
             <span class="timetable-row__station">駅</span>
@@ -581,74 +614,11 @@ function renderTrainCard(train) {
           `).join("")}
         </div>
       `;
-    } else if (detailLoading) {
-      detailBody = `<div class="train-card__detail-status">列車別時刻表を読み込んでいます。</div>`;
-    } else if (detailError) {
-      detailBody = `<div class="train-card__detail-status train-card__detail-status--error">${escapeHtml(detailError)}</div>`;
-    } else {
-      detailBody = `<div class="train-card__detail-status">開いたタイミングで時刻表を取得します。</div>`;
-    }
-
-    const dataset = train.detailAvailable
-      ? ` data-network-id="${escapeHtml(train.networkId || "")}" data-detail-key="${escapeHtml(detailKey)}"`
-      : "";
-
-    detailBlock = `
-      <details class="train-card__details" ${detailOpen ? "open" : ""}${dataset}>
-        <summary>${escapeHtml(summaryLabel)}${escapeHtml(summaryCount)}</summary>
-        ${detailBody}
-      </details>
-    `;
+    if (body.innerHTML !== markup) body.innerHTML = markup;
+  } else {
+    body.textContent = appState.loadingDetails[original.detailKey] ? "列車別時刻表を読み込んでいます。"
+      : train.detailError || (cached ? "表示できる時刻表がありません。" : "列車別時刻表を読み込んでいます。");
   }
-
-  return `
-    <article class="train-card ${train.researchCandidate ? "is-research" : ""}">
-      <div class="train-card__top">
-        <div class="train-card__identity">
-          <span class="train-no">${escapeHtml(train.trainNumber || "(列番なし)")}</span>
-          <span class="service-badge"${badgeStyle}>${escapeHtml(train.serviceTypeLabel || "不明")}</span>
-        </div>
-        <div class="train-card__direction">${escapeHtml(displayDirectionLabel)}</div>
-      </div>
-      <div class="train-card__location">${escapeHtml(train.locationLabel || "")}</div>
-      <div class="train-card__secondary">${escapeHtml(secondaryLabel)}</div>
-      <div class="train-card__meta">${chips}</div>
-      ${train.note ? `<div class="train-card__note">${escapeHtml(train.note)}</div>` : ""}
-      ${detailBlock}
-    </article>
-  `;
-}
-
-function attachDetailListeners() {
-  document.querySelectorAll(".train-card__details[data-detail-key][data-network-id]").forEach((detailsElement) => {
-    if (detailsElement.dataset.bound === "1") {
-      return;
-    }
-
-    detailsElement.dataset.bound = "1";
-    detailsElement.addEventListener("toggle", async () => {
-      const detailKey = detailsElement.dataset.detailKey;
-      if (detailKey) {
-        if (detailsElement.open) {
-          appState.openDetailKeys[detailKey] = true;
-        } else {
-          delete appState.openDetailKeys[detailKey];
-        }
-      }
-
-      if (!detailsElement.open) {
-        return;
-      }
-
-      const networkId = detailsElement.dataset.networkId;
-      const train = findTrainByDetailKey(networkId, detailKey);
-      if (!train || (Array.isArray(train.detailRows) && train.detailRows.length > 0) || appState.loadingDetails[detailKey]) {
-        return;
-      }
-
-      await requestTrainDetail(networkId, detailKey);
-    });
-  });
 }
 
 function findTrainByDetailKey(networkId, detailKey) {

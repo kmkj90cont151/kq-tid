@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light">
     <title>在線位置情報ビューア</title>
     <link rel="stylesheet" href="./assets/styles.css?v=20260417-1">
+    <link rel="stylesheet" href="./assets/route-board.css?v=2">
   </head>
   <body>
     <div class="app-shell">
@@ -16,14 +17,14 @@
             <h1>在線位置情報ビューア</h1>
             <p class="hero__lead">
               京急、都営浅草線、京成線、松戸線の在線位置を、旧GAS版と近い見せ方でまとめたビューアです。
-              路線タブを開いたタイミングで公式・公開APIを取得し、アクティブなタブだけを15秒ごとに更新します。
-              京急の列車別時刻表と京成の列車別時刻表は、列車カードを開いたときだけ後読みします。
+              京成・松戸線は公式JSONを15秒ごとに取得します。京急・都営浅草線はODPTの定期取得データを表示します。
+              京成の列車別時刻表は、列車カードを開いたときだけ後読みします。
             </p>
           </div>
           <button id="refreshButton" class="primary-button" type="button">今すぐ更新</button>
         </div>
         <div class="hero__meta">
-          <span id="refreshMeta">更新間隔: 15秒</span>
+          <span id="refreshMeta"></span>
           <span id="buildVersion">バージョン: -</span>
           <span id="buildTimestamp">初回読込: -</span>
         </div>
@@ -46,6 +47,16 @@
             </label>
           </div>
           <div id="tabBar" class="tab-bar"></div>
+          <nav id="keiseiLines" class="keisei-lines" aria-label="京成の線区" hidden></nav>
+          <div class="board-controls">
+            <label for="viewMode">表示</label>
+            <select id="viewMode">
+              <option value="board">配線図（簡略）</option>
+              <option value="list">列車一覧</option>
+            </select>
+            <label for="boardLine" id="boardLineLabel" hidden>路線</label>
+            <select id="boardLine" aria-labelledby="boardLineLabel" hidden></select>
+          </div>
         </section>
 
         <section id="statusBar" class="status-grid"></section>
@@ -60,8 +71,16 @@
       </footer>
     </div>
 
-    <script src="./assets/config.js?v=20261014-1"></script>
-    <script src="./assets/live-data.js?v=20261014-1"></script>
-    <script src="./assets/app.js?v=20261014-1"></script>
+    <dialog id="timetableDialog" class="timetable-dialog" aria-labelledby="timetableTitle">
+      <header class="timetable-dialog__header">
+        <h2 id="timetableTitle"></h2>
+        <form method="dialog"><button type="submit" autofocus>閉じる</button></form>
+      </header>
+      <div id="timetableBody" class="timetable-dialog__body" aria-live="polite"></div>
+    </dialog>
+
+    <script src="./assets/live-data.js?v=7"></script>
+    <script src="./assets/app.js?v=7"></script>
+    <script src="./assets/route-board.js?v=2"></script>
   </body>
 </html>

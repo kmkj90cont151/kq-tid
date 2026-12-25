@@ -1,0 +1,166 @@
+.keisei-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  margin-top: .8rem;
+  padding: .7rem;
+  border-radius: .55rem;
+  background: #173632;
+}
+
+.keisei-lines[hidden] { display: none; }
+
+.keisei-lines button,
+.train-timetable-button,
+.timetable-dialog button {
+  border: 1px solid #a8beb4;
+  border-radius: .35rem;
+  padding: .36rem .65rem;
+  background: #fff;
+  color: #173632;
+  font: inherit;
+  cursor: pointer;
+}
+
+.keisei-lines button[aria-pressed="true"] {
+  background: #d8ece0;
+  outline: 2px solid #92c4a9;
+  outline-offset: -3px;
+  font-weight: 700;
+}
+
+.train-timetable-button { margin-top: .5rem; font-size: .82rem; text-align: start; }
+.timetable-dialog {
+  width: min(42rem, calc(100% - 1.5rem));
+  max-height: 85vh;
+  padding: 0;
+  border: 1px solid #a8beb4;
+  border-radius: .7rem;
+  background: #fff;
+  color: #173632;
+}
+.timetable-dialog::backdrop { background: rgb(15 35 31 / 55%); }
+.timetable-dialog__header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+  padding: .7rem 1rem;
+  background: #edf4f0;
+}
+.timetable-dialog__header h2 { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+.timetable-dialog__header button { white-space: nowrap; }
+.timetable-dialog__body { padding: .8rem; }
+
+.board-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .75rem;
+  color: #24423b;
+}
+
+.board-controls select {
+  max-width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid #a8beb4;
+  border-radius: .4rem;
+  padding: .25rem .5rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+
+.route-board {
+  --board-columns: minmax(0, 1fr) minmax(7rem, 22%) minmax(0, 1fr);
+  border: 1px solid #bdcec6;
+  border-radius: .65rem;
+  background: #fff;
+  color: #173632;
+}
+
+.route-board > h2,
+.route-board__hint { margin: .65rem 1rem; }
+.route-board__hint { font-size: .85rem; }
+
+.route-board__head,
+.route-board__row {
+  display: grid;
+  grid-template-columns: var(--board-columns);
+}
+
+.route-board__head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding-block: .6rem;
+  background: #29544d;
+  color: #fff;
+  text-align: center;
+  font-size: .82rem;
+  font-weight: 700;
+}
+
+.route-board__head span:first-child { color: #b5e9ff; }
+.route-board__head span:last-child { color: #ffdade; }
+.route-board__row { min-height: 3rem; border-bottom: 1px solid #e1ebe5; background: #edf4f0; }
+.route-board__row--station { min-height: 4rem; background: #fff; }
+
+.route-board__point {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: .2rem;
+  padding: .3rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.route-board__point > :not(.route-board__rails) {
+  position: relative;
+  background: #f4faf6;
+  border-radius: .25rem;
+  padding-inline: .25rem;
+}
+
+.route-board__rails {
+  position: absolute;
+  inset: 0 14%;
+  display: flex;
+  justify-content: space-between;
+}
+
+.route-board__rails span {
+  position: relative;
+  display: grid;
+  place-items: start center;
+  padding-top: .25rem;
+  width: 1em;
+  color: #076794;
+  font-weight: 800;
+  background: linear-gradient(#8ca89d, #8ca89d) center / 2px 100% no-repeat;
+}
+
+.route-board__rails span:last-child { color: #b0384b; }
+.route-board__interval, .route-board__branch { font-size: .72rem; }
+.route-board__branch { color: #31594f; }
+.route-board__lane { display: grid; align-content: center; min-width: 0; gap: .35rem; padding: .3rem; }
+.route-board__lane .train-card { min-width: 0; overflow-wrap: anywhere; }
+.route-board__unmapped { padding: .75rem; }
+
+@media (max-width: 620px) {
+  .route-board { --board-columns: minmax(0, 1fr) minmax(4.2rem, 23%) minmax(0, 1fr); }
+  .route-board__point { font-size: .74rem; }
+  .route-board__interval, .route-board__branch { font-size: .62rem; }
+  .route-board__lane { padding: .16rem; }
+  .route-board__lane .train-card { padding: .35rem; }
+  .route-board__lane .train-card__top { display: block; }
+  .route-board__lane .train-card__identity { flex-wrap: wrap; }
+  .route-board__lane .timetable-list { overflow-x: auto; }
+  .route-board__lane .timetable-row { min-width: 15rem; }
+}

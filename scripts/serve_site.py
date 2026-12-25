@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 from build_site import ROOT, build_site
+from collect_odpt import build_pages
 
 ALLOWED_PROXY_PREFIXES = (
     "https://app-kq.net/api/",
@@ -78,9 +79,11 @@ def main() -> int:
     args = parser.parse_args()
 
     site_dir = ROOT / "site"
-    if not args.skip_build:
+    if not args.skip_build and args.include_keikyu_details:
         fixtures_dir = Path(args.fixtures_dir).resolve() if args.fixtures_dir else None
-        build_site(site_dir, fixtures_dir, skip_keikyu_details=not args.include_keikyu_details)
+        build_site(site_dir, fixtures_dir, skip_keikyu_details=False)
+    elif not args.skip_build:
+        build_pages(site_dir)
 
     handler = functools.partial(LocalSiteHandler, directory=str(site_dir))
     server = ThreadingHTTPServer(("127.0.0.1", args.port), handler)

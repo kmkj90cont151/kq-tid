@@ -1,12 +1,8 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-4";
-  const LIVE_CONFIG = window.APP_CONFIG || {};
+  const LIVE_APP_VERSION = "github-pages-live-7";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
-  const KEIKYU_TIMETABLE_CACHE_SECONDS = Math.max(300, Number(LIVE_CONFIG.keikyuTimetableCacheSeconds) || 3600);
 
-  const KEIKYU_API_ENDPOINT = "https://app-kq.net/api/train";
-  const KEIKYU_LOCATION_TIMETABLE_ENDPOINT = "https://app-kq.net/api/locationTimetable/";
-  const TOEI_TRAIN_ENDPOINT = "https://api.odpt.org/api/v4/odpt:Train";
+  const ODPT_KEIKYU_CATALOG_URL = "https://ckan.odpt.org/dataset/keikyu__r_train_location";
   const TOEI_TIMETABLE_ENDPOINTS = {
     sengakuji: "https://api-public.odpt.org/api/v4/odpt:StationTimetable?odpt:station=odpt.Station:Toei.Asakusa.Sengakuji",
     oshiage: "https://api-public.odpt.org/api/v4/odpt:StationTimetable?odpt:station=odpt.Station:Toei.Asakusa.Oshiage",
@@ -32,12 +28,11 @@
     keikyu: {
       id: "keikyu",
       label: "京急線",
-      description: "旧GAS版の区間表示を土台に、在線APIと列車別時刻表を重ねて表示します。GitHub Pages 上では外部API用のプロキシ設定が必要です。",
+      description: "公共交通オープンデータチャレンジ2026の京急列車ロケーション情報を表示します。",
       accentColor: "#d72731",
       sourceUrls: [
-        { label: "在線API", url: KEIKYU_API_ENDPOINT },
+        { label: "ODPT京急データセット", url: ODPT_KEIKYU_CATALOG_URL },
         { label: "公式在線ページ", url: "https://app-kq.net/web/jp/html/zaisen.html" },
-        { label: "列車別時刻表API例", url: "https://app-kq.net/api/locationTimetable/8201-1-1403A" },
       ],
     },
     toei: {
@@ -46,7 +41,7 @@
       description: "ODPT の在線APIを主に、泉岳寺・押上の駅時刻表で行先や番線を補完します。",
       accentColor: "#cb8c15",
       sourceUrls: [
-        { label: "ODPT在線API", url: `${TOEI_TRAIN_ENDPOINT}?odpt:railway=odpt.Railway:Toei.Asakusa` },
+        { label: "ODPT在線API", url: "https://api.odpt.org/api/v4/odpt:Train?odpt:railway=odpt.Railway:Toei.Asakusa" },
         { label: "泉岳寺駅時刻表", url: TOEI_TIMETABLE_ENDPOINTS.sengakuji },
         { label: "押上駅時刻表", url: TOEI_TIMETABLE_ENDPOINTS.oshiage },
       ],
@@ -54,7 +49,7 @@
     keisei: {
       id: "keisei",
       label: "京成線",
-      description: "traffic_info.json を主に、列車別時刻表 diainf を必要時のみ後読みして表示します。GitHub Pages 上ではプロキシ経由で取得します。",
+      description: "京成公式JSONから在線を取得し、列車別時刻表は開いたときに表示します。",
       accentColor: "#0b5bd3",
       sourceUrls: [
         { label: "在線API", url: KEISEI_ENDPOINTS.traffic },
@@ -65,7 +60,7 @@
     matsudo: {
       id: "matsudo",
       label: "松戸線",
-      description: "matsudo_train_info.json と matsudo_id.json を組み合わせて位置と運用番号を表示し、必要時のみ diainf_SK の列車別時刻表を後読みします。GitHub Pages 上ではプロキシ経由で取得します。",
+      description: "京成公式JSONから在線と運用番号を表示し、列車別時刻表は開いたときに取得します。",
       accentColor: "#13866f",
       sourceUrls: [
         { label: "在線API", url: KEISEI_ENDPOINTS.matsudoTrainInfo },
@@ -82,14 +77,6 @@
     limited: { color: "#7a3db8", textColor: "#ffffff" },
     special: { color: "#6b7280", textColor: "#ffffff" },
     unknown: { color: "#7c6755", textColor: "#ffffff" },
-  };
-
-  const KEIKYU_TIMETABLE_ROUTE_CODES = {
-    main: "8201",
-    airport: "8401",
-    kurihama: "8301",
-    daishi: "8501",
-    zushi: "8601",
   };
 
   const KEIKYU_LINE_CONFIG = {
@@ -182,6 +169,25 @@
     "6": { label: "エアポート快特", color: "#f39800", textColor: "#111111" },
     "12": { label: "ウィング", color: "#6a2fb5", textColor: "#ffffff" },
     unknown: { label: "不明", color: "#7c6755", textColor: "#ffffff" },
+  };
+
+  const KEIKYU_ODPT_TRAIN_TYPE_LABELS = {
+    Local: "普通",
+    Express: "急行",
+    LimitedExpress: "特急",
+    RapidLimitedExpress: "快特",
+    AirportRapidLimitedExpress: "エアポート快特",
+    MorningWing: "モーニング・ウィング",
+    EveningWing: "イブニング・ウィング",
+    Wing: "ウィング",
+  };
+
+  const KEIKYU_ODPT_LINE_IDS = {
+    Main: "main",
+    Airport: "airport",
+    Kurihama: "kurihama",
+    Daishi: "daishi",
+    Zushi: "zushi",
   };
 
   const STATION_LABEL_REPLACEMENTS = {
@@ -409,21 +415,8 @@
     return value;
   }
 
-  function resolveRequestUrl(url, options = {}) {
-    const useProxy = Boolean(options.proxy || options.keikyuProxy);
-    if (!useProxy) {
-      return url;
-    }
-    const template = stringOrEmpty(LIVE_CONFIG.apiProxyTemplate || LIVE_CONFIG.keikyuProxyTemplate);
-    if (!template) {
-      const label = stringOrEmpty(options.proxyLabel) || "対象API";
-      throw new Error(`${label} は GitHub Pages から直接取得できません。web/assets/config.js に apiProxyTemplate を設定してください。`);
-    }
-    return template.includes("{url}") ? template.replace("{url}", encodeURIComponent(url)) : `${template}${encodeURIComponent(url)}`;
-  }
-
   async function fetchJson(url, options = {}) {
-    const response = await fetch(resolveRequestUrl(url, options), { cache: "no-store" });
+    const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12000) });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} ${url}`);
     }
@@ -790,149 +783,6 @@
     };
   }
 
-  function directionCandidates(preferredDirection = "1") {
-    const mapped = preferredDirection === "1" ? "0" : preferredDirection === "2" ? "1" : stringOrEmpty(preferredDirection || "1");
-    const opposite = mapped === "0" ? "1" : mapped === "1" ? "0" : "";
-    return uniqueStrings([mapped, opposite, "0", "1"]);
-  }
-
-  function buildKeikyuCandidateUrls(trainNumber, lineId, preferredDirection = "1") {
-    const primaryRoute = KEIKYU_TIMETABLE_ROUTE_CODES[lineId] || KEIKYU_TIMETABLE_ROUTE_CODES.main;
-    const routeCodes = uniqueStrings([primaryRoute, ...Object.values(KEIKYU_TIMETABLE_ROUTE_CODES)]);
-    const urls = [];
-    routeCodes.forEach((routeCode) => {
-      directionCandidates(preferredDirection).forEach((directionCode) => {
-        urls.push(`${KEIKYU_LOCATION_TIMETABLE_ENDPOINT}${routeCode}-${directionCode}-${trainNumber}`);
-      });
-    });
-    return urls;
-  }
-
-  async function fetchKeikyuTimetable(trainNumber, lineId, directionCode) {
-    const serviceDay = getJstServiceDay();
-    return getCachedObject(`keikyu:timetable:${serviceDay}:${trainNumber}:${lineId}:${directionCode}`, KEIKYU_TIMETABLE_CACHE_SECONDS, async () => {
-      let lastError = null;
-      for (const url of buildKeikyuCandidateUrls(trainNumber, lineId, directionCode)) {
-        try {
-          const payload = await fetchJson(url, { encodings: ["shift_jis", "cp932", "utf-8"], keikyuProxy: true });
-          if (payload && Array.isArray(payload.stations)) {
-            return normalizeKeikyuTimetablePayload(payload);
-          }
-        } catch (error) {
-          lastError = error;
-        }
-      }
-      throw new Error(`京急列車別時刻表を取得できませんでした${lastError ? `: ${lastError.message || String(lastError)}` : ""}`);
-    });
-  }
-
-  function pickKeikyuPlatform(positionInfo, detailRows) {
-    const stationLabel = stringOrEmpty(positionInfo && positionInfo.stationLabel);
-    if (stationLabel) {
-      const row = ensureArray(detailRows).find((item) => item.platform && item.stationLabel === stationLabel);
-      if (row) {
-        return stringOrEmpty(row.platform);
-      }
-    }
-    const firstRow = ensureArray(detailRows).find((item) => item.platform);
-    return firstRow ? stringOrEmpty(firstRow.platform) : "";
-  }
-
-  function normalizeKeikyuTrain(record) {
-    const positionCode = stringOrEmpty(record.position || record.id);
-    const directionCode = stringOrEmpty(record.direction);
-    const positionInfo = resolveKeikyuPosition(positionCode);
-    const lineConfig = KEIKYU_LINE_CONFIG[positionInfo.lineId] || KEIKYU_LINE_CONFIG.main;
-    const trainNumber = stringOrEmpty(record.train_no);
-    const serviceMeta = KEIKYU_TRAIN_KIND_META[stringOrEmpty(record.train_kind)] || KEIKYU_TRAIN_KIND_META.unknown;
-    const detailAvailable = Boolean(trainNumber && trainNumber !== "0");
-
-    return {
-      networkId: "keikyu",
-      trainNumber: trainNumber || "(列番なし)",
-      lineId: positionInfo.lineId,
-      lineLabel: lineConfig.name,
-      directionCode,
-      directionLabel: lineConfig.directions[directionCode] || "方向不明",
-      positionCode,
-      locationLabel: positionInfo.locationLabel,
-      locationType: positionInfo.locationType,
-      positionOrder: positionInfo.positionOrder,
-      confidence: positionInfo.confidence,
-      serviceTypeCode: stringOrEmpty(record.train_kind),
-      serviceTypeLabel: serviceMeta.label,
-      serviceTone: classifyServiceTone(serviceMeta.label),
-      serviceColor: serviceMeta.color,
-      serviceTextColor: serviceMeta.textColor,
-      originLabel: firstNonEmpty([record.origin, record.from, record.origin_name]),
-      destinationLabel: firstNonEmpty([record.destination, record.ikisaki, record.to, record.destination_name]),
-      platform: stringOrEmpty(record.platform),
-      delayMinutes: toNumber(record.late_minutes, 0),
-      ownerLabel: firstNonEmpty([record.owner, record.train_owner, inferOwnerLabelFromTrainNumber(trainNumber, "keikyu")]),
-      vehicleLabel: firstNonEmpty([record.vehicle, record.formation, record.car_info]),
-      sourceTags: ["live"],
-      researchCandidate: positionInfo.confidence !== "high" || trainNumber === "0",
-      note: [positionCode ? `位置コード ${positionCode}` : "", stringOrEmpty(record.is_alert) === "1" ? "公式アラートあり" : ""].filter(Boolean).join(" / "),
-      detailAvailable,
-      detailKey: detailAvailable ? `keikyu:${getJstServiceDay()}:${trainNumber}:${directionCode || "x"}` : "",
-      detailRequest: detailAvailable ? { trainNumber, lineId: positionInfo.lineId, positionCode, directionCode: directionCode || "1" } : null,
-      detailRows: [],
-      detailSummary: "京急列車別時刻表",
-    };
-  }
-
-  async function buildKeikyuSnapshot() {
-    return getCachedObject("network:keikyu", 10, async () => {
-      const payload = await fetchJson(KEIKYU_API_ENDPOINT, { encodings: ["utf-8", "cp932", "shift_jis"], keikyuProxy: true });
-      if (!Array.isArray(payload)) {
-        throw new Error("京急APIの応答形式が想定外です。");
-      }
-      const trains = payload.map(normalizeKeikyuTrain);
-      return {
-        id: "keikyu",
-        label: NETWORK_META.keikyu.label,
-        description: NETWORK_META.keikyu.description,
-        accentColor: NETWORK_META.keikyu.accentColor,
-        status: "ok",
-        updatedAt: firstNonEmpty([payload[0] && payload[0].receive_datetime, isoNow()]),
-        trains: trains.sort(compareGenericTrain),
-        warnings: [
-          "未解読の位置コードや train_no=0 の列車は raw のまま残します。",
-          "京急蒲田、京急川崎、金沢八景、堀ノ内まわりの分岐は API 優先で補完しています。",
-          "始発・行先は一覧表示のため列車別時刻表APIで事前補完します。",
-          "GitHub Pages 本番では京急API用のプロキシ設定が必要です。",
-        ],
-        error: "",
-        sourceUrls: NETWORK_META.keikyu.sourceUrls,
-        meta: {
-          requiresProxy: true,
-          detailMode: "始発・行先は事前補完、列車カード展開時に詳細後読み",
-          positionMappingMode: "旧GAS版準拠の推定付き",
-        },
-        loaded: true,
-      };
-    });
-  }
-
-  async function buildKeikyuTrainDetail(request) {
-    const trainNumber = stringOrEmpty(request && request.trainNumber);
-    const lineId = stringOrEmpty(request && request.lineId) || "main";
-    const positionCode = stringOrEmpty(request && request.positionCode);
-    const directionCode = stringOrEmpty(request && request.directionCode) || "1";
-    const positionInfo = positionCode ? resolveKeikyuPosition(positionCode) : { stationLabel: "" };
-    const timetable = await fetchKeikyuTimetable(trainNumber, lineId, directionCode);
-    return {
-      detailKey: `keikyu:${getJstServiceDay()}:${trainNumber}:${directionCode || "x"}`,
-      detailRows: ensureArray(timetable.detailRows),
-      detailSummary: timetable.detailSummary || "京急列車別時刻表",
-      originLabel: timetable.originLabel || "",
-      destinationLabel: timetable.destinationLabel || "",
-      platform: pickKeikyuPlatform(positionInfo, timetable.detailRows),
-      vehicleLabel: timetable.vehicleLabel || "",
-      sourceTags: ["timetable"],
-    };
-  }
-
   function labelOdptToken(value) {
     const tail = tokenTail(value);
     if (!tail) {
@@ -944,6 +794,239 @@
   function labelOdptList(value) {
     const items = ensureArray(value);
     return items.length > 0 ? labelOdptToken(items[0]) : "";
+  }
+
+  function labelOdptTitle(value) {
+    if (Array.isArray(value)) {
+      return value.length > 0 ? labelOdptTitle(value[0]) : "";
+    }
+    if (value && typeof value === "object") {
+      return firstNonEmpty([value.ja, value["ja-Hrkt"], value.en]);
+    }
+    return stringOrEmpty(value).trim();
+  }
+
+  function labelOdptRecordValue(record, fieldName) {
+    return firstNonEmpty([
+      labelOdptTitle(record[`${fieldName}Title`]),
+      labelOdptList(record[fieldName]),
+    ]);
+  }
+
+  function resolveKeikyuOdptLine(railwayToken) {
+    const lineId = KEIKYU_ODPT_LINE_IDS[tokenTail(railwayToken)] || "main";
+    return {
+      lineId,
+      lineConfig: KEIKYU_LINE_CONFIG[lineId] || KEIKYU_LINE_CONFIG.main,
+    };
+  }
+
+  function getKeikyuStationOrder(lineId, stationLabel) {
+    const sequence = KEIKYU_STATION_SEQUENCES[lineId] || [];
+    const index = sequence.findIndex((entry) => entry[1] === stationLabel);
+    return index >= 0 ? index : 999999;
+  }
+
+  function resolveKeikyuOdptPosition(record, lineId) {
+    const fromLabel = labelOdptRecordValue(record, "odpt:fromStation");
+    const toLabel = labelOdptRecordValue(record, "odpt:toStation");
+    const fromOrder = getKeikyuStationOrder(lineId, fromLabel);
+    const toOrder = getKeikyuStationOrder(lineId, toLabel);
+    const positionCode = [
+      stringOrEmpty(record["odpt:fromStation"]),
+      stringOrEmpty(record["odpt:toStation"]),
+    ].filter(Boolean).join(" -> ");
+
+    if (fromLabel && toLabel && fromLabel !== toLabel) {
+      const knownOrders = [fromOrder, toOrder].filter((value) => value < 999999);
+      return {
+        positionCode,
+        locationLabel: `${fromLabel} - ${toLabel}間`,
+        locationType: "section",
+        positionOrder: knownOrders.length > 0
+          ? knownOrders.reduce((sum, value) => sum + value, 0) / knownOrders.length
+          : 999999,
+        confidence: knownOrders.length === 2 ? "high" : "medium",
+      };
+    }
+
+    const stationLabel = fromLabel || toLabel;
+    if (stationLabel) {
+      const order = fromLabel ? fromOrder : toOrder;
+      return {
+        positionCode,
+        locationLabel: stationLabel,
+        locationType: "station",
+        positionOrder: order,
+        confidence: order < 999999 ? "high" : "medium",
+      };
+    }
+
+    return {
+      positionCode,
+      locationLabel: "位置不明",
+      locationType: "section",
+      positionOrder: 999999,
+      confidence: "low",
+    };
+  }
+
+  function resolveKeikyuOdptDirection(record, lineConfig, destinationLabel) {
+    const directionToken = tokenTail(record["odpt:railDirection"]);
+    if (/^(Outbound|Southbound)$/i.test(directionToken)) {
+      return { directionCode: "1", directionLabel: lineConfig.directions["1"] };
+    }
+    if (/^(Inbound|Northbound)$/i.test(directionToken)) {
+      return { directionCode: "2", directionLabel: lineConfig.directions["2"] };
+    }
+
+    const outboundDestinations = [
+      "浦賀", "三崎口", "三浦海岸", "京急久里浜", "羽田空港第1・第2ターミナル",
+      "羽田空港第3ターミナル", "小島新田", "逗子・葉山",
+    ];
+    const inboundDestinations = ["品川", "泉岳寺", "西馬込", "押上", "京成上野", "成田空港第1ターミナル"];
+    if (outboundDestinations.includes(destinationLabel)) {
+      return { directionCode: "1", directionLabel: lineConfig.directions["1"] };
+    }
+    if (inboundDestinations.includes(destinationLabel)) {
+      return { directionCode: "2", directionLabel: lineConfig.directions["2"] };
+    }
+    return {
+      directionCode: directionToken || "unknown",
+      directionLabel: labelOdptToken(record["odpt:railDirection"]) || "方向不明",
+    };
+  }
+
+  function labelKeikyuOdptTrainType(record) {
+    const typeToken = tokenTail(record["odpt:trainType"]);
+    return firstNonEmpty([
+      labelOdptTitle(record["odpt:trainTypeTitle"]),
+      KEIKYU_ODPT_TRAIN_TYPE_LABELS[typeToken],
+      labelOdptToken(record["odpt:trainType"]),
+      "不明",
+    ]);
+  }
+
+  function pickKeikyuServiceMeta(serviceTypeLabel) {
+    if (serviceTypeLabel.includes("エアポート快特")) {
+      return KEIKYU_TRAIN_KIND_META["6"];
+    }
+    if (serviceTypeLabel.includes("快特")) {
+      return KEIKYU_TRAIN_KIND_META["1"];
+    }
+    if (serviceTypeLabel.includes("特急")) {
+      return KEIKYU_TRAIN_KIND_META["2"];
+    }
+    if (serviceTypeLabel.includes("急行")) {
+      return KEIKYU_TRAIN_KIND_META["3"];
+    }
+    if (serviceTypeLabel.includes("普通")) {
+      return KEIKYU_TRAIN_KIND_META["4"];
+    }
+    if (serviceTypeLabel.includes("ウィング")) {
+      return KEIKYU_TRAIN_KIND_META["12"];
+    }
+    return Object.assign({}, KEIKYU_TRAIN_KIND_META.unknown, { label: serviceTypeLabel || "不明" });
+  }
+
+  function normalizeKeikyuOdptTrain(record) {
+    const { lineId, lineConfig } = resolveKeikyuOdptLine(record["odpt:railway"]);
+    const trainNumber = stringOrEmpty(record["odpt:trainNumber"]);
+    const destinationLabel = firstNonEmpty([
+      labelOdptRecordValue(record, "odpt:destinationStation"),
+      labelOdptRecordValue(record, "odpt:terminalStation"),
+    ]);
+    const originLabel = firstNonEmpty([
+      labelOdptRecordValue(record, "odpt:startingStation"),
+      labelOdptRecordValue(record, "odpt:originStation"),
+    ]);
+    const direction = resolveKeikyuOdptDirection(record, lineConfig, destinationLabel);
+    const positionInfo = resolveKeikyuOdptPosition(record, lineId);
+    const serviceTypeLabel = labelKeikyuOdptTrainType(record);
+    const serviceMeta = pickKeikyuServiceMeta(serviceTypeLabel);
+    const carComposition = toNumber(record["odpt:carComposition"], 0);
+
+    return {
+      networkId: "keikyu",
+      trainNumber: trainNumber || "(列番なし)",
+      lineId,
+      lineLabel: lineConfig.name,
+      directionCode: direction.directionCode,
+      directionLabel: direction.directionLabel,
+      positionCode: positionInfo.positionCode,
+      locationLabel: positionInfo.locationLabel,
+      locationType: positionInfo.locationType,
+      positionOrder: positionInfo.positionOrder,
+      confidence: positionInfo.confidence,
+      serviceTypeCode: tokenTail(record["odpt:trainType"]),
+      serviceTypeLabel,
+      serviceTone: classifyServiceTone(serviceTypeLabel),
+      serviceColor: serviceMeta.color,
+      serviceTextColor: serviceMeta.textColor,
+      originLabel,
+      destinationLabel,
+      platform: stringOrEmpty(record["odpt:platformNumber"]),
+      delayMinutes: normalizeToeiDelayMinutes(record["odpt:delay"]),
+      ownerLabel: firstNonEmpty([
+        labelOdptTitle(record["odpt:trainOwnerTitle"]),
+        labelOdptToken(record["odpt:trainOwner"] || record["odpt:operator"]),
+      ]),
+      vehicleLabel: carComposition > 0 ? `${carComposition}両` : "",
+      sourceTags: ["live"],
+      researchCandidate: positionInfo.confidence !== "high" || !destinationLabel,
+      note: "ODPT Challenge 2026",
+      detailAvailable: false,
+      detailKey: "",
+      detailRequest: null,
+      detailRows: [],
+      detailSummary: "",
+    };
+  }
+
+  async function fetchOdptSnapshot(networkId) {
+    const snapshot = await fetchJson(`./data/odpt/${networkId}.json`);
+    if (snapshot?.status === "not_configured") {
+      throw new Error("ODPTキーを GitHub Actions Secrets に設定してください。");
+    }
+    if (snapshot?.status !== "ok" || !Array.isArray(snapshot.trains) || !Number.isFinite(Date.parse(snapshot.fetchedAt))) {
+      const status = Number(snapshot?.httpStatus);
+      throw new Error(status ? `ODPTの取得に失敗しました（HTTP ${status}）。` : "ODPTの取得に失敗しました。");
+    }
+    return snapshot;
+  }
+
+  async function buildKeikyuSnapshot() {
+    return getCachedObject("network:keikyu", 10, async () => {
+      const { trains: payload, fetchedAt } = await fetchOdptSnapshot("keikyu");
+      const trains = payload
+        .filter((row) => row && typeof row === "object")
+        .map(normalizeKeikyuOdptTrain);
+      return {
+        id: "keikyu",
+        label: NETWORK_META.keikyu.label,
+        description: NETWORK_META.keikyu.description,
+        accentColor: NETWORK_META.keikyu.accentColor,
+        status: "ok",
+        updatedAt: firstNonEmpty([payload[0] && payload[0]["dc:date"]]),
+        fetchedAt,
+        trains: trains.sort(compareGenericTrain),
+        boardLines: Object.entries(KEIKYU_STATION_SEQUENCES).map(([id, stations]) => ({
+          id, label: KEIKYU_LINE_CONFIG[id].name, stations: stations.map(([, name]) => name),
+        })),
+        warnings: [
+          "京急データは公共交通オープンデータチャレンジ2026の限定ライセンスに基づきます。",
+          "ODPTの提供範囲上、品川 - 泉岳寺間は対象外です。",
+          "公開版ではapp-kqの列車別時刻表APIを使用していません。",
+        ],
+        error: "",
+        sourceUrls: NETWORK_META.keikyu.sourceUrls,
+        meta: {
+          source: "ODPT Challenge 2026",
+          detailMode: "ODPT列車ロケーション情報のみ",
+        },
+        loaded: true,
+      };
+    });
   }
 
   function normalizeToeiDelayMinutes(value) {
@@ -1100,32 +1183,28 @@
 
   async function buildToeiSnapshot() {
     return getCachedObject("network:toei", 10, async () => {
-      const consumerKey = stringOrEmpty(LIVE_CONFIG.odptConsumerKey);
-      const payload = await fetchJson(buildUrl(TOEI_TRAIN_ENDPOINT, {
-        "odpt:railway": "odpt.Railway:Toei.Asakusa",
-        "acl:consumerKey": consumerKey,
-      }));
-      if (!Array.isArray(payload)) {
-        throw new Error("都営浅草線ODPTの応答形式が想定外です。");
-      }
-      const timetableLookup = await buildToeiTimetableLookup();
+      const { trains: payload, fetchedAt } = await fetchOdptSnapshot("toei");
+      const timetableLookup = await buildToeiTimetableLookup().catch(() => null);
       return {
         id: "toei",
         label: NETWORK_META.toei.label,
         description: NETWORK_META.toei.description,
         accentColor: NETWORK_META.toei.accentColor,
         status: "ok",
-        updatedAt: firstNonEmpty([payload[0] && payload[0]["dc:date"], isoNow()]),
-        trains: payload.filter((row) => row && typeof row === "object").map((row) => normalizeToeiTrain(row, timetableLookup)).sort(compareGenericTrain),
+        updatedAt: firstNonEmpty([payload[0] && payload[0]["dc:date"]]),
+        fetchedAt,
+        trains: payload.filter((row) => row && typeof row === "object").map((row) => normalizeToeiTrain(row, timetableLookup || {})).sort(compareGenericTrain),
+        boardLines: [{ id: "asakusa", label: "都営浅草線", stations: TOEI_STATION_ORDER.slice().reverse() }],
         warnings: [
           "fromStation / toStation を主情報として扱い、不足分だけ時刻表で補完します。",
           "直通先の表示は、辞書に無い場合は ODPT トークンを整形して使います。",
+          ...(timetableLookup ? [] : ["駅時刻表の補完データを取得できませんでした。"]),
         ],
         error: "",
         sourceUrls: NETWORK_META.toei.sourceUrls,
         meta: {
           timetableStations: ["泉岳寺", "押上"],
-          consumerKeyConfigured: Boolean(consumerKey),
+          source: "ODPT",
         },
         loaded: true,
       };
@@ -1141,6 +1220,16 @@
 
   function normalizeDisplayRailwayName(value) {
     return normalizeRailwayName(value);
+  }
+
+  function keiseiBoardLines(config, matsudo) {
+    return Object.keys(config.rosenByCode)
+      .filter((id) => (id === "7") === matsudo)
+      .map((id) => ({
+        id,
+        label: matsudo ? "松戸線" : (config.rosenByCode[id]?.name || `路線 ${id}`),
+        stations: uniqueStrings((config.lineStations[id] || []).map(({ name }) => name)),
+      }));
   }
 
   function denormalizeRailwayName(value) {
@@ -1204,8 +1293,6 @@
       })) {
         loaded[key] = await fetchJson(url, {
           encodings: ["utf-8", "cp932", "shift_jis"],
-          proxy: true,
-          proxyLabel: "京成設定API",
         });
       }
 
@@ -1636,8 +1723,6 @@
     return getCachedObject(`keisei:diainf:${trainNumber}:${getOperationalDateCompact()}`, 60, async () => {
       const payload = await fetchJson(`${KEISEI_ENDPOINTS.diainfBase}${trainNumber}.json?ts=${getOperationalDateCompact()}`, {
         encodings: ["utf-8", "cp932", "shift_jis"],
-        proxy: true,
-        proxyLabel: "京成列車別時刻表API",
       });
       return normalizeKeiseiDiaRows(payload, config);
     });
@@ -1647,8 +1732,6 @@
     return getCachedObject(`matsudo:diainf:${trainNumber}`, 60, async () => {
       const payload = await fetchJson(`${KEISEI_ENDPOINTS.matsudoDiaBase}${trainNumber}.json`, {
         encodings: ["utf-8", "cp932", "shift_jis"],
-        proxy: true,
-        proxyLabel: "京成松戸線列車別時刻表API",
       });
       return normalizeMatsudoDiaRows(payload, config);
     });
@@ -1717,8 +1800,6 @@
       const [trafficInfo, config] = await Promise.all([
         fetchJson(KEISEI_ENDPOINTS.traffic, {
           encodings: ["utf-8", "cp932", "shift_jis"],
-          proxy: true,
-          proxyLabel: "京成在線API",
         }),
         getKeiseiConfigBundle(),
       ]);
@@ -1730,7 +1811,9 @@
         accentColor: NETWORK_META.keisei.accentColor,
         status: "ok",
         updatedAt: parseKeiseiUpdateTimestamp(trafficInfo),
+        fetchedAt: isoNow(),
         trains: records.map((record) => normalizeKeiseiTrain(record, config)).sort(compareGenericTrain),
+        boardLines: keiseiBoardLines(config, false),
         warnings: [
           "列車位置は stop.json / coordinate.json を使って可能な範囲で駅名に変換し、未解読コードは raw のまま残します。",
           "列車別時刻表 diainf は列車カードを開いたときだけ取得します。",
@@ -1869,18 +1952,12 @@
         getKeiseiConfigBundle(),
         fetchJson(KEISEI_ENDPOINTS.matsudoTrainInfo, {
           encodings: ["utf-8", "cp932", "shift_jis"],
-          proxy: true,
-          proxyLabel: "京成松戸線API",
         }),
         fetchJson(KEISEI_ENDPOINTS.matsudoDate, {
           encodings: ["utf-8", "cp932", "shift_jis"],
-          proxy: true,
-          proxyLabel: "京成松戸線日付API",
         }),
         fetchJson(KEISEI_ENDPOINTS.matsudoStatus, {
           encodings: ["utf-8", "cp932", "shift_jis"],
-          proxy: true,
-          proxyLabel: "京成松戸線状態API",
         }),
       ]);
 
@@ -1898,7 +1975,10 @@
         accentColor: NETWORK_META.matsudo.accentColor,
         status: "ok",
         updatedAt: parseMatsudoUpdateTimestamp(datePayload),
+        fetchedAt: isoNow(),
         trains: ensureArray(trainPayload).filter((row) => row && typeof row === "object").map((row) => normalizeMatsudoTrain(row, config)).sort(compareGenericTrain),
+        boardLines: keiseiBoardLines(config, true),
+        keiseiLines: keiseiBoardLines(config, false),
         warnings,
         error: "",
         sourceUrls: NETWORK_META.matsudo.sourceUrls,
@@ -1929,13 +2009,12 @@
       appVersion: LIVE_APP_VERSION,
       buildTimestamp: isoNow(),
       publishTarget: "github-pages",
-      refreshPolicy: "アクティブなタブを15秒ごとに更新",
+      refreshPolicy: "京成・松戸線は15秒、京急・都営はActionsで約5分ごとに取得",
       networks: NETWORK_IDS.map((networkId) => buildNetworkShell(networkId)),
       summary: buildManifestSummary(NETWORK_IDS.length),
       notes: [
-        "タブを開いた路線だけを取得し、京急の列車別時刻表は在線一覧の表示後に少数並列で補完します。",
-        "京急の時刻表キャッシュはアクセス時に作成し、午前3時は営業日キーの切替だけを行います。",
-        "京急・京成系APIは GitHub Pages 本番から直接読めないため、apiProxyTemplate の設定と Worker の再デプロイが必要です。",
+        "京急と都営浅草線はGitHub Actionsが取得したJSONを表示します。",
+        "京成線と松戸線は京成公式JSONを直接取得します。",
         "えるサイト連携は停止し、リンクのみを残しています。",
       ],
     };
@@ -1958,9 +2037,6 @@
   }
 
   async function getTrainDetail(networkId, request) {
-    if (networkId === "keikyu") {
-      return buildKeikyuTrainDetail(request);
-    }
     if (networkId === "keisei") {
       return buildKeiseiTrainDetail(request);
     }
