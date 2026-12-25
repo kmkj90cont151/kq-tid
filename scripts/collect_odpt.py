@@ -44,7 +44,7 @@ def public_value(value, key):
     return value
 
 
-def collect(network, key):
+def collect(network, key, *, for_diagnostics=False):
     if not key:
         return {"status": "not_configured"}
 
@@ -67,7 +67,10 @@ def collect(network, key):
     return {
         "status": "ok",
         "fetchedAt": datetime.now(timezone.utc).isoformat(),
-        "trains": [{name: public_value(value, key) for name, value in row.items() if name in FIELDS} for row in records],
+        "trains": records if for_diagnostics else [
+            {name: public_value(value, key) for name, value in row.items() if name in FIELDS}
+            for row in records
+        ],
     }
 
 

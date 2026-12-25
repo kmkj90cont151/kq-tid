@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -17,6 +18,8 @@ STATIONS = (
     "Zushi.Mutsuura",
     "Kurihama.KeikyuKurihama",
 )
+IDENTIFIER_FIELDS = ("odpt:train", "odpt:trainId", "odpt:trainID", "odpt:trainIdentifier",
+                     "odpt:trainTimetable", "odpt:trainTimetableId", "owl:sameAs", "@id", "identifier", "id")
 
 
 def tail(value):
@@ -29,16 +32,66 @@ def destinations(value):
     return tuple(sorted({item for item in value if isinstance(item, str) and item})) if isinstance(value, list) else ()
 
 
+def identifiers(record):
+    for field in IDENTIFIER_FIELDS:
+        value = record.get(field)
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, dict):
+                item = item.get("@id") or item.get("owl:sameAs")
+            if isinstance(item, str) and item.strip():
+                yield field, item.strip()
+
+
+def field_counts(records):
+    return dict(sorted(Counter(
+        field for row in records for field in row
+        if re.fullmatch(r"[@A-Za-z][A-Za-z0-9_:-]{0,63}", field)
+    ).items()))
+
+
+def identifier_report(local, rows):
+    by_id = defaultdict(list)
+    for row, direction, places in rows:
+        for field, value in set(identifiers(row)):
+            by_id[value].append((field, direction, places))
+    counts = Counter()
+    pairs = Counter()
+    for train in local:
+        direction = tail(train.get("odpt:railDirection"))
+        hits = [(live_field, *row_hit) for live_field, value in set(identifiers(train))
+                for row_hit in by_id.get(value, ())]
+        directed_hits = [hit for hit in hits if direction and hit[2] == direction]
+        places = {place for hit in directed_hits for place in hit[3]}
+        counts["exactIdMatches"] += bool(hits)
+        counts["directionMatches"] += bool(directed_hits)
+        counts["uniqueDestinationMatches"] += len(places) == 1
+        counts["conflictingDestinations"] += len(places) > 1
+        pairs.update({f"{row_field} -> {live_field}" for live_field, row_field, *_ in directed_hits})
+    return {
+        "rowsWithCandidateId": sum(bool(list(identifiers(row))) for row, _, _ in rows),
+        "liveWithCandidateId": sum(bool(list(identifiers(train))) for train in local),
+        **{name: counts[name] for name in (
+            "exactIdMatches", "directionMatches", "uniqueDestinationMatches", "conflictingDestinations",
+        )},
+        "uniqueDestinationRatePct": round(100 * counts["uniqueDestinationMatches"] / len(local), 1) if local else None,
+        "directionMatchedFieldPairs": dict(sorted(pairs.items())),
+    }
+
+
 def summarize(station_id, tables, trains):
     # Include every calendar separately so holidays and overnight service are not guessed.
     groups = defaultdict(lambda: [Counter(), defaultdict(set), set(), set()])
+    rows_by_calendar = defaultdict(list)
     for table in tables:
         calendar = tail(table.get("odpt:calendar")) or "unknown"
         direction = tail(table.get("odpt:railDirection"))
         stats, by_direction, numbers, directed_numbers = groups[calendar]
         for row in table.get("odpt:stationTimetableObject", []):
+            if not isinstance(row, dict):
+                continue
             number = row.get("odpt:trainNumber")
             places = destinations(row.get("odpt:destinationStation"))
+            rows_by_calendar[calendar].append((row, direction, places))
             stats["departures"] += 1
             if number:
                 stats["withTrainNumber"] += 1
@@ -70,6 +123,9 @@ def summarize(station_id, tables, trains):
             "liveTrainNumberMatches", "liveDirectionMatches", "liveUniqueDestinationMatches",
             "liveConflictingDestinations",
         )}
+        rows = rows_by_calendar[calendar]
+        result[calendar]["departureFields"] = field_counts(row for row, _, _ in rows)
+        result[calendar]["alternateIdentifiers"] = identifier_report(local, rows)
     return result
 
 
@@ -93,11 +149,12 @@ def main():
     if not key:
         print("Set ODPT_KEIKYU_CONSUMER_KEY before running this check.")
         return 1
-    snapshot = collect("keikyu", key)
+    snapshot = collect("keikyu", key, for_diagnostics=True)
     if snapshot["status"] != "ok":
         print(json.dumps(snapshot))
         return 1
     print(f"Live snapshot {snapshot['fetchedAt']}: {len(snapshot['trains'])} trains", flush=True)
+    print(json.dumps({"liveFields": field_counts(snapshot["trains"])}), flush=True)
     success = False
     for station in STATIONS:
         station_id = f"odpt.Station:Keikyu.{station}"
