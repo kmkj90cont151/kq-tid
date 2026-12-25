@@ -56,6 +56,14 @@ function setupControls() {
       await requestTrainDetail(networkId, detailKey);
     }
   });
+  const keikyuLines = document.getElementById("keikyuLines");
+  keikyuLines.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-line-id]");
+    if (!button) return;
+    appState.boardLineByNetwork.keikyu = button.dataset.lineId;
+    render();
+    keikyuLines.querySelector('[aria-pressed="true"]')?.focus();
+  });
   document.getElementById("keiseiLines").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-line-id]");
     if (!button) return;
@@ -428,6 +436,7 @@ function renderListings() {
   const active = appState.networksById[appState.activeNetworkId] || null;
   const isLoading = Boolean(appState.loadingNetworks[appState.activeNetworkId]);
   renderKeiseiLines(active);
+  renderKeikyuLines(active);
   const boardLine = syncRouteBoardSelector(active);
 
   if (!appState.manifest && !appState.error) {
@@ -460,11 +469,30 @@ function renderListings() {
 
 function getVisibleRouteTrains(network) {
   const trains = getFilteredTrains(network);
+  if (network.id === "keikyu") {
+    const selected = selectedKeikyuLine(network);
+    const lineIds = new Set((network.boardLines || []).map(({ id }) => id));
+    const isBoard = document.getElementById("viewMode").value === "board";
+    return trains.filter((train) => train.lineId === selected || (isBoard && !lineIds.has(train.lineId)));
+  }
   if (network.id !== "keisei") return trains;
   const isBoard = document.getElementById("viewMode").value === "board";
   const selected = appState.boardLineByNetwork.keisei || (isBoard ? network.boardLines?.[0]?.id : "");
   if (!selected || selected === "all") return trains;
   return trains.filter((train) => train.lineId === selected);
+}
+
+function selectedKeikyuLine(network) {
+  const lines = network?.boardLines || [];
+  return lines.find(({ id }) => id === appState.boardLineByNetwork.keikyu)?.id || lines[0]?.id;
+}
+
+function renderKeikyuLines(network) {
+  const nav = document.getElementById("keikyuLines");
+  const lines = network?.id === "keikyu" ? network.boardLines || [] : [];
+  nav.hidden = lines.length === 0;
+  const selected = selectedKeikyuLine(network);
+  renderLineButtons(nav, lines, (id) => id === selected);
 }
 
 function renderKeiseiLines(network) {
@@ -476,8 +504,12 @@ function renderKeiseiLines(network) {
   const selected = appState.activeNetworkId === "matsudo" ? "7"
     : appState.boardLineByNetwork.keisei || (isBoard ? lines[0]?.id : "all");
   const entries = [...(!isBoard ? [{ id: "all", label: "京成全線" }] : []), ...lines, { id: "7", label: "松戸線" }];
+  renderLineButtons(nav, entries, (id) => id === selected || (isBoard && selected === "all" && id === lines[0]?.id));
+}
+
+function renderLineButtons(nav, entries, isSelected) {
   const html = entries.map(({ id, label }) => `<button type="button" data-line-id="${escapeHtml(id)}"
-    aria-pressed="${id === selected || (isBoard && selected === "all" && id === lines[0]?.id)}">${escapeHtml(label)}</button>`).join("");
+    aria-pressed="${isSelected(id)}">${escapeHtml(label)}</button>`).join("");
   if (nav.dataset.markup !== html) {
     nav.innerHTML = html;
     nav.dataset.markup = html;

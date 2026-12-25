@@ -1,5 +1,5 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-8";
+  const LIVE_APP_VERSION = "github-pages-live-9";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
 
   const ODPT_KEIKYU_CATALOG_URL = "https://ckan.odpt.org/dataset/keikyu__r_train_location";

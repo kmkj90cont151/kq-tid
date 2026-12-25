@@ -26,7 +26,8 @@ function syncRouteBoardSelector(network) {
   const lines = document.getElementById("viewMode").value === "board"
     ? network?.boardLines || []
     : [];
-  select.hidden = document.getElementById("boardLineLabel").hidden = lines.length < 2 || network?.id === "keisei";
+  select.hidden = document.getElementById("boardLineLabel").hidden =
+    lines.length < 2 || ["keikyu", "keisei"].includes(network?.id);
   const selected = lines.find(({ id }) => id === appState.boardLineByNetwork[network.id]) || lines[0];
   const options = lines.map(({ id, label }) =>
     `<option value="${escapeHtml(id)}">${escapeHtml(label)}</option>`).join("");
