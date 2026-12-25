@@ -1,5 +1,7 @@
 (function initLiveTrainData() {
   const LIVE_APP_VERSION = "github-pages-live-9";
+  const localKeikyuTimetable = ["127.0.0.1", "localhost"].includes(window.location?.hostname)
+    && new URLSearchParams(window.location.search).get("keikyuTimetable") === "1";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
 
   const ODPT_KEIKYU_CATALOG_URL = "https://ckan.odpt.org/dataset/keikyu__r_train_location";
@@ -436,6 +438,10 @@
   async function fetchJson(url, options = {}) {
     const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(12000) });
     if (!response.ok) {
+      if (options.readError) {
+        const payload = await response.json().catch(() => null);
+        if (payload?.error) throw new Error(payload.error);
+      }
       throw new Error(`HTTP ${response.status} ${url}`);
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
@@ -965,6 +971,9 @@
     const serviceTypeLabel = labelKeikyuOdptTrainType(record);
     const serviceMeta = pickKeikyuServiceMeta(serviceTypeLabel);
     const carComposition = toNumber(record["odpt:carComposition"], 0);
+    const detailAvailable = localKeikyuTimetable && /^[A-Za-z0-9]{1,16}$/.test(trainNumber)
+      && trainNumber !== "0" && ["1", "2"].includes(direction.directionCode)
+      && Boolean(KEIKYU_ODPT_LINE_IDS[tokenTail(record["odpt:railway"])]);
 
     return {
       networkId: "keikyu",
@@ -995,16 +1004,22 @@
       sourceTags: ["live"],
       researchCandidate: positionInfo.confidence !== "high" || !destinationLabel,
       note: "ODPT Challenge 2026",
-      detailAvailable: false,
-      detailKey: "",
-      detailRequest: null,
+      detailAvailable,
+      detailKey: detailAvailable ? `keikyu:${getJstServiceDay()}:${lineId}:${direction.directionCode}:${trainNumber}` : "",
+      detailRequest: detailAvailable ? { trainNumber, lineId, direction: direction.directionCode } : null,
       detailRows: [],
-      detailSummary: "",
+      detailSummary: detailAvailable ? "京急列車別時刻表（ローカル）" : "",
     };
   }
 
   async function fetchOdptSnapshot(networkId) {
-    const snapshot = await fetchJson(`./data/odpt/${networkId}.json`);
+    let snapshot = await fetchJson(`./data/odpt/${networkId}.json`).catch((error) => {
+      if (networkId === "keikyu" && localKeikyuTimetable) return null;
+      throw error;
+    });
+    if (networkId === "keikyu" && localKeikyuTimetable && snapshot?.status !== "ok") {
+      snapshot = await fetchJson("/api/local/keikyu/snapshot", { readError: true });
+    }
     if (snapshot?.status === "not_configured") {
       throw new Error("ODPTキーを GitHub Actions Secrets に設定してください。");
     }
@@ -2060,6 +2075,10 @@
   }
 
   async function getTrainDetail(networkId, request) {
+    if (networkId === "keikyu" && localKeikyuTimetable) {
+      const query = new URLSearchParams({ train: request.trainNumber, line: request.lineId, direction: request.direction });
+      return fetchJson(`/api/local/keikyu/timetable?${query}`, { readError: true });
+    }
     if (networkId === "keisei") {
       return buildKeiseiTrainDetail(request);
     }
