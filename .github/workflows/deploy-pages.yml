@@ -6,6 +6,8 @@ on:
       - main
       - master
   workflow_dispatch:
+  schedule:
+    - cron: '3-58/5 * * * *'
 
 permissions:
   contents: read
@@ -14,7 +16,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -31,14 +33,17 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      - name: Build static site
-        run: python scripts/build_site.py --output site --skip-keikyu-details
+      - name: Build site and collect ODPT snapshots
+        env:
+          ODPT_KEIKYU_CONSUMER_KEY: ${{ secrets.ODPT_KEIKYU_CONSUMER_KEY }}
+          ODPT_TOEI_CONSUMER_KEY: ${{ secrets.ODPT_TOEI_CONSUMER_KEY }}
+        run: python scripts/collect_odpt.py --output pages-output
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
           name: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
-          path: site
+          path: pages-output
 
   deploy:
     needs: build
