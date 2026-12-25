@@ -1,11 +1,18 @@
 (function initLiveTrainData() {
-  const LIVE_APP_VERSION = "github-pages-live-13";
+  const LIVE_APP_VERSION = "github-pages-live-14";
   const ODPT_WORKER_BASE = "https://keikyu-proxy.takuma3017.workers.dev";
   const localKeikyuTimetable = ["127.0.0.1", "localhost"].includes(window.location?.hostname)
     && new URLSearchParams(window.location.search).get("keikyuTimetable") === "1";
   const NETWORK_IDS = ["keikyu", "toei", "keisei", "matsudo"];
 
   const ODPT_KEIKYU_CATALOG_URL = "https://ckan.odpt.org/dataset/keikyu__r_train_location";
+  const TOEI_TRAIN_TIMETABLE_ENDPOINT = "https://api-public.odpt.org/api/v4/odpt:TrainTimetable";
+  const TOEI_ASAKUSA_RAILWAY = "odpt.Railway:Toei.Asakusa";
+  // Cabinet Office holidays, including substitute and citizens' holidays.
+  const TOEI_PUBLIC_HOLIDAYS = {
+    "2026": "01-01 01-12 02-11 02-23 03-20 04-29 05-03 05-04 05-05 05-06 07-20 08-11 09-21 09-22 09-23 10-12 11-03 11-23",
+    "2027": "01-01 01-11 02-11 02-23 03-21 03-22 04-29 05-03 05-04 05-05 07-19 08-11 09-20 09-23 10-11 11-03 11-23",
+  };
   const TOEI_TIMETABLE_ENDPOINTS = {
     sengakuji: "https://api-public.odpt.org/api/v4/odpt:StationTimetable?odpt:station=odpt.Station:Toei.Asakusa.Sengakuji",
     oshiage: "https://api-public.odpt.org/api/v4/odpt:StationTimetable?odpt:station=odpt.Station:Toei.Asakusa.Oshiage",
@@ -41,12 +48,13 @@
     toei: {
       id: "toei",
       label: "都営浅草線",
-      description: "ODPT の在線APIを主に、泉岳寺・押上の駅時刻表で行先や番線を補完します。",
+      description: "ODPTの在線情報を表示し、列車カードから浅草線の予定時刻表を開けます。",
       accentColor: "#cb8c15",
       sourceUrls: [
         { label: "ODPT在線API", url: "https://api.odpt.org/api/v4/odpt:Train?odpt:railway=odpt.Railway:Toei.Asakusa" },
         { label: "泉岳寺駅時刻表", url: TOEI_TIMETABLE_ENDPOINTS.sengakuji },
         { label: "押上駅時刻表", url: TOEI_TIMETABLE_ENDPOINTS.oshiage },
+        { label: "列車時刻表の出典（東京都交通局・公共交通オープンデータ協議会、CC BY 4.0）", url: "https://ckan.odpt.org/dataset/r_train_timetable-toei" },
       ],
     },
     keisei: {
@@ -1122,14 +1130,57 @@
     return supplementRows.find((row) => row.stationLabel === preferredStation) || supplementRows[0];
   }
 
-  function normalizeToeiDetailRows(rows) {
-    return rows.map((row) => ({
-      stationCode: row.stationCode || "",
-      stationLabel: row.stationLabel || "",
-      arrivalTime: "",
-      departureTime: row.departureTime || "",
-      stopType: row.platform ? `${row.platform}番線` : "境界時刻",
-    }));
+  function toeiCalendarForServiceDay(serviceDay) {
+    const [year] = serviceDay.split("-");
+    const weekday = new Date(`${serviceDay}T00:00:00Z`).getUTCDay();
+    const holiday = TOEI_PUBLIC_HOLIDAYS[year]?.split(" ").includes(serviceDay.slice(5));
+    return weekday === 0 || weekday === 6 || holiday ? "SaturdayHoliday" : "Weekday";
+  }
+
+  async function buildToeiTrainDetail({ trainNumber, direction, serviceDay, calendar }) {
+    const url = buildUrl(TOEI_TRAIN_TIMETABLE_ENDPOINT, {
+      "odpt:operator": "odpt.Operator:Toei",
+      "odpt:railway": TOEI_ASAKUSA_RAILWAY,
+      "odpt:calendar": `odpt.Calendar:${calendar}`,
+      "odpt:railDirection": `odpt.RailDirection:${direction}`,
+    });
+    const tables = await getCachedObject(`toei:train-timetable:${serviceDay}:${direction}`, 600, async () => {
+      const payload = await fetchJson(url);
+      if (!Array.isArray(payload)) throw new Error("都営の時刻表データを読み込めませんでした。");
+      return payload;
+    });
+    const matches = tables.filter((table) => table?.["odpt:railway"] === TOEI_ASAKUSA_RAILWAY
+      && table["odpt:trainNumber"] === trainNumber
+      && tokenTail(table["odpt:calendar"]) === calendar
+      && tokenTail(table["odpt:railDirection"]) === direction);
+    if (matches.length !== 1) {
+      throw new Error(matches.length
+        ? "同じ条件の時刻表が複数あるため、列車を特定できませんでした。"
+        : "この列番・方向・運行日区分に一致する都営浅草線の時刻表はありません。");
+    }
+    const [table] = matches;
+    const detailRows = ensureArray(table["odpt:trainTimetableObject"]).filter(Boolean).flatMap((row) => {
+      const arrival = row["odpt:arrivalStation"];
+      const departure = row["odpt:departureStation"];
+      const station = arrival || departure;
+      if (!station) return [];
+      const platform = stringOrEmpty(row["odpt:platformNumber"]);
+      return [{
+        stationCode: tokenTail(station),
+        stationLabel: labelOdptToken(station),
+        arrivalTime: stringOrEmpty(row["odpt:arrivalTime"]),
+        departureTime: stringOrEmpty(row["odpt:departureTime"]),
+        stopType: platform ? `${platform}番線` : "",
+      }];
+    });
+    if (!detailRows.length) throw new Error("この列車の駅別時刻は提供されていません。");
+    return {
+      detailRows,
+      detailSummary: "都営浅草線 列車別時刻表",
+      originLabel: labelOdptList(table["odpt:originStation"]),
+      destinationLabel: labelOdptList(table["odpt:destinationStation"]),
+      sourceTags: ["timetable"],
+    };
   }
 
   function labelToeiTrainType(trainTypeToken) {
@@ -1173,9 +1224,12 @@
     });
   }
 
-  function normalizeToeiTrain(record, timetableLookup) {
+  function normalizeToeiTrain(record, timetableLookup, fetchedAt) {
     const trainNumber = stringOrEmpty(record["odpt:trainNumber"]);
     const directionToken = tokenTail(record["odpt:railDirection"]);
+    const observedAt = new Date(record["dc:date"] || fetchedAt);
+    const serviceDay = Number.isFinite(observedAt.getTime()) ? getJstServiceDay(observedAt) : "";
+    const detailAvailable = Boolean(trainNumber && serviceDay && Object.hasOwn(TOEI_DIRECTION_LABELS, directionToken));
     const directionLabel = TOEI_DIRECTION_LABELS[directionToken] || labelOdptToken(record["odpt:railDirection"]) || "方向不明";
     const supplementRows = timetableLookup[trainNumber] || [];
     const supplement = pickToeiSupplement(directionToken, supplementRows);
@@ -1217,11 +1271,13 @@
       sourceTags,
       researchCandidate: positionInfo.confidence !== "high" || !destinationLabel,
       note: supplement ? "境界駅時刻表で行先または番線を補完" : "",
-      detailRows: normalizeToeiDetailRows(supplementRows),
-      detailSummary: supplementRows.length ? "境界駅時刻表" : "",
-      detailAvailable: false,
-      detailKey: "",
-      detailRequest: null,
+      detailRows: [],
+      detailSummary: detailAvailable ? "都営浅草線 列車別時刻表" : "",
+      detailAvailable,
+      detailKey: detailAvailable ? `toei:${serviceDay}:${directionToken}:${trainNumber}` : "",
+      detailRequest: detailAvailable ? {
+        trainNumber, direction: directionToken, serviceDay, calendar: toeiCalendarForServiceDay(serviceDay),
+      } : null,
     };
   }
 
@@ -1237,7 +1293,8 @@
         status: "ok",
         updatedAt: firstNonEmpty([payload[0] && payload[0]["dc:date"]]),
         fetchedAt,
-        trains: payload.filter((row) => row && typeof row === "object").map((row) => normalizeToeiTrain(row, timetableLookup || {})).sort(compareGenericTrain),
+        trains: payload.filter((row) => row && typeof row === "object")
+          .map((row) => normalizeToeiTrain(row, timetableLookup || {}, fetchedAt)).sort(compareGenericTrain),
         boardLines: [{ id: "asakusa", label: "都営浅草線", stations: TOEI_STATION_ORDER.slice().reverse() }],
         warnings: [
           "fromStation / toStation を主情報として扱い、不足分だけ時刻表で補完します。",
@@ -2102,6 +2159,9 @@
   }
 
   async function getTrainDetail(networkId, request) {
+    if (networkId === "toei") {
+      return buildToeiTrainDetail(request);
+    }
     if (networkId === "keikyu") {
       return getKeikyuSavedTimetable(request);
     }
